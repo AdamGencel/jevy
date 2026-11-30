@@ -30,8 +30,10 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Build first: the Playwright fixtures import the built packages, so
+      # ESLint cannot resolve their types without dist/.
+      - run: pnpm build
       - run: pnpm lint
       - run: pnpm typecheck
-      - run: pnpm build
       - run: pnpm --filter @jevyjs/playwright exec playwright install --with-deps chromium
       - run: pnpm test
