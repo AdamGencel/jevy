@@ -17,13 +17,13 @@ Node 22.18 or later, pnpm 10. From the repo root, in this order:
 ```bash
 pnpm install
 pnpm --filter @jevyjs/playwright exec playwright install chromium   # once; some tests use a real browser
+pnpm build        # the Playwright fixtures and the tests import the built packages, so build first
 pnpm lint
 pnpm typecheck
-pnpm build        # tests import the built packages, so build before test
 pnpm test
 ```
 
-All four of lint, typecheck, build and test must pass before work is called done. Report the real results.
+All four of build, lint, typecheck and test must pass before work is called done. Report the real results.
 
 ## Rules
 
