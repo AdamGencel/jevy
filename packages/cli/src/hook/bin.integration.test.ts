@@ -258,7 +258,9 @@ describe.skipIf(!usable)(title, () => {
       const result = jevy(["stop", "--cwd", dir], input, env);
       expect(result.stderr).toContain("since the session's start");
       expect(result.status).toBe(2);
-    });
+      // Eight git commands and two hook runs: more than Vitest's default
+      // five seconds on a slow CI runner.
+    }, 30_000);
   });
 
   describe("a guard that takes too long", () => {
