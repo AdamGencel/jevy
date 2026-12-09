@@ -24,4 +24,4 @@ The last ticket of a step holds no new behaviour. It:
 
 ## Worktrees
 
-Slices built side by side each get their own worktree. Agent worktrees under `.claude/worktrees/` once made ESLint run out of memory; Git, ESLint and Prettier ignore the folder now. Remove each worktree when its slice is merged.
+Slices built side by side each get their own worktree under `.claude/worktrees/`. Git, ESLint and Prettier ignore that folder, so a worktree there stays out of the checks. Remove each worktree when its slice is merged.
