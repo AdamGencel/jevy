@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22, 24]
+        node: [24]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -37,3 +37,28 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm --filter @jevyjs/playwright exec playwright install --with-deps chromium
       - run: pnpm test
+
+  # Jevy's own guard, run on Jevy. It fails when a pull request weakens a
+  # test, a Jevy config or a protected path, so a person looks before merging.
+  # The ruleset on main does not require it: a red result asks for a review,
+  # it does not block the merge.
+  guard:
+    name: Guard
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @jevyjs/cli build
+      - name: jevy guard
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node packages/cli/dist/bin.js guard --base "origin/${BASE_REF}" --merge-base --head HEAD

@@ -31,7 +31,7 @@ Signed-off-by: Your Name <you@example.com>
 
 ## Toolchain
 
-- **Toolchain:** Node >= 22.18, the first 22.x release with type stripping on by default, which `loadConfig` needs for `jevy.config.ts` (`.nvmrc` is 22; CI also runs Node 24), pnpm 10 (the version is pinned in the root `package.json` `packageManager` field), TypeScript, Vitest. From the repo root: `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck` and `pnpm test`. Build comes first because the Playwright fixtures and the tests import the built packages.
+- **Toolchain:** Node >= 22.18, the first 22.x release with type stripping on by default, which `loadConfig` needs for `jevy.config.ts` (`.nvmrc` is 22; CI runs Node 24 only), pnpm 10 (the version is pinned in the root `package.json` `packageManager` field), TypeScript, Vitest. From the repo root: `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck` and `pnpm test`. Build comes first because the Playwright fixtures and the tests import the built packages.
 - **Browser tests:** `@jevyjs/playwright` tests run in a real Chromium that matches the pinned Playwright. Install it once with `pnpm --filter @jevyjs/playwright exec playwright install chromium`.
 - **Golden hashes:** if `golden-hash.test.ts` fails because you changed a built-in redaction or normalisation rule on purpose, bump `SNAPSHOT_RULES_VERSION` in `packages/core/src/project.ts` and then regenerate the golden literals. Never regenerate them without the bump, because every user's committed decision cache is keyed on these hashes.
 - **Changesets:** every user-facing change needs a changeset (`pnpm changeset`). A change that only touches the toolchain, and does not change published behaviour, does not. Nothing in this repo publishes to npm automatically.
@@ -42,7 +42,7 @@ Signed-off-by: Your Name <you@example.com>
 - **Product only:** the repo holds the Jevy packages. Please don't add example apps or site-specific code (for example for Uniswap). Demos are recorded videos kept outside the repo, and package tests use small fixtures.
 - **Scope:** Playwright is the first runner. Please discuss other runners or API-level adapters in an issue first. Mobile is not planned. Jevy runs no model loop of its own, and has no recorder. Its planner, generator and healer are definitions run by the developer's coding agent.
 - **Core principles a PR must not break:**
-  - No quiet healing, and never weaken a test to make it pass. Run `jevy guard --base origin/main` before you open a pull request.
+  - No quiet healing, and never weaken a test to make it pass. Run `jevy guard --base origin/main` before you open a pull request. CI runs it on every pull request as the "Guard" job; a red result means the change needs the maintainer's review, and does not by itself block the merge.
   - No AI judgement of numbers, amounts or chain state.
   - Every AI decision goes through the decision cache, with redaction.
   - No decider is selected by default. A project names the one it uses.
