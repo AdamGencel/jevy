@@ -499,7 +499,7 @@ export default { protect, cache, guard: { tests }, checks: [] };
       }
     });
 
-    it.each(["README.md", "docs/DESIGN.md"])(
+    it.each(["README.md", "docs/design/core.md"])(
       "reads the example config in %s cleanly",
       (doc) => {
         const text = readFileSync(

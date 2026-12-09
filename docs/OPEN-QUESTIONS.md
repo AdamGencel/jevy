@@ -34,25 +34,27 @@ Each open item names the roadmap step it blocks. Resolve an item in a PR and mov
 
 ## Decided
 
+A decision that is hard to reverse has its own record under [adr/](adr/), with the reason for it. Its entry here is a link.
+
 - **Direction (18 Nov 2026).** Jevy is a test framework for the AI era: coding agents write most of the code and many of the tests, so the scarce thing is a result you can trust. It is designed around six properties (agent-operable, tamper-evident, cheap and repeatable, honest about doubt, measured, and, since 23 Nov 2026, earned and inspectable). This replaces the earlier positioning as an AI add-on for an existing Playwright suite, and the "three levels".
-- **No recorder (18 Nov 2026, confirmed 23 Nov 2026).** There is no `jevy record` command. Writing test scripts from a goal is free elsewhere, and a product that only did that closed.
+- **No recorder (18 Nov 2026, confirmed 23 Nov 2026).** [ADR 0006](adr/0006-no-recorder-and-no-model-loop.md).
 - **Planner, generator and healer are built in (23 Nov 2026).** Jevy ships its own versions of the three agents Playwright provides, as first-class parts of the framework. They read the app map and existing coverage, and work under the guard and the admission check.
 - **A test has to earn its place (23 Nov 2026).** A created test must cover the right things, not duplicate what exists, and not be there for its own sake. Jevy enforces this with an app map, a fingerprint per test, a plan a person approves, and a check that the test catches a planted bug.
 - **A page the team can read (23 Nov 2026).** A static report page shows what each test protects, each step, screenshots with the element highlighted, and the test's history. The framework itself hosts nothing.
-- **`toSatisfy` is advisory by default (23 Nov 2026).** A model-judged check does not fail a build until a project switches blocking on, after its accuracy has been measured.
+- **`toSatisfy` is advisory by default (23 Nov 2026).** [ADR 0004](adr/0004-tosatisfy-advisory-by-default.md).
 - **Prevention before detection (23 Nov 2026).** Hooks that stop an agent finishing with a weakened test, and protected paths, come before new features.
-- **Where the agents run (item 9, resolved 23 Nov 2026).** Inside the developer's coding agent, as Playwright's do, and in that agent's headless mode in CI. In CI they only propose. The checks that gate a merge (tests in replay, the guard, the admission check) need no agent and no model, and repairing a locator needs only a single decider question. A built-in runner for teams with no coding agent in CI is a later option; the agents are definitions and a tool server, so it can be added without changing them.
+- **Where the agents run (item 9, resolved 23 Nov 2026).** [ADR 0007](adr/0007-agents-run-in-the-developers-coding-agent.md).
 - **Test history is pluggable (item 8, resolved 23 Nov 2026).** History has its own roadmap step and its own design section. Jevy writes a documented results format and reads and writes history through a small store interface. A team can plug in its own store or a third-party results service such as Currents, and a built-in store works with no service.
 - **A Jevy dashboard, later (23 Nov 2026).** A hosted product that ties the report page, history, proof bundles and guard findings together is a later, optional and separate product. The open-source framework never depends on it. It would receive results only: it would hold no model key and call no model, so open item 4 does not apply to it. What it may store is to be designed then, because screenshots can show personal data.
 - **Healing (23 Nov 2026).** No quiet healing. When a test breaks, Jevy may propose a fix, always as a diff, and a person approves it before it applies. A fix that changes what a test checks, loosens a statement or adds a skip is flagged by the guard.
 - **Product form.** Open-source TypeScript, distributed on npm, developed as a pnpm monorepo. The repo contains only the product packages; users install and configure Jevy for their own app.
 - **Runner.** Playwright first, as a plugin to `@playwright/test`, not a new runner. A Vitest matcher on the same core, API-level tests and Cypress may follow. Mobile is not planned.
-- **Deciders.** One `Decider` interface. The generic LLM adapter comes first and is where the docs start, because everyone can run it: users plug in any model through an adapter, and there is no hard dependency on any provider. Jev (hosted, pinned to `jev-1.14.0`) and Kev (local) are optional adapters. Config has no built-in decider; a project names the one it uses. Which decider a project should use is settled by `eval` on its own cases.
-- **Decision cache.** Committed to git by default, one JSONL file per spec, with secrets and personal data redacted before anything is written. A project that wants its records elsewhere implements `DecisionStore`.
-- **The cache key is scoped to the spec (26 Nov 2026).** One spec's record, and a person's review of it, never answers the same question in another spec. The cost: the same question in two specs is asked twice, and a renamed spec is recorded again. A spec file whose path redaction would change is refused. Key and record version 2.
+- **Deciders.** [ADR 0005](adr/0005-one-decider-interface-no-built-in-decider.md).
+- **Decision cache.** [ADR 0001](adr/0001-decision-cache-committed-to-git.md).
+- **The cache key is scoped to the spec (26 Nov 2026).** [ADR 0002](adr/0002-cache-key-scoped-to-the-spec.md).
 - **A link's URL is in the snapshot hash (26 Nov 2026).** Reduced to scheme, host and path, so a link that points somewhere new is a new hash and a token in a query string never reaches the hash or a model. Snapshot rules version 3.
-- **An answer is saved only when its test passes (26 Nov 2026).** An answer a later check contradicted never becomes a replayable record. The exception: with `toSatisfy.blocking: true`, the "no" that alone failed its test is kept, so a replay in CI fails the same way until a person reviews it.
-- **`deciders-llm` has no `ai` dependency (26 Nov 2026).** It depends only on core's `LlmAdapter`; an adapter over the Vercel AI SDK or any other is a few lines of the user's own. Pull requests #3 and #5 were closed; their branches are kept for steps 10 and 11.
+- **An answer is saved only when its test passes (26 Nov 2026).** [ADR 0003](adr/0003-answer-saved-only-when-its-test-passes.md).
+- **`deciders-llm` has no `ai` dependency (26 Nov 2026).** [ADR 0005](adr/0005-one-decider-interface-no-built-in-decider.md).
 - **`needs-review` in CI.** Warn on pull requests, fail on the main branch, configurable per project.
 - **Numbers in code.** Amounts, balances, dates and chain state are checked with code, never judged by a model.
 - **Precision bar.** An advisory AI step stays on only if at least 70% of its findings are accepted as real.

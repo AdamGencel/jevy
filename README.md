@@ -347,7 +347,7 @@ A hosted decider, including a cloud LLM behind the generic adapter, receives pag
 
 ## Contributing and licence
 
-MIT, see [LICENSE](LICENSE). Contributions are welcome under the Developer Certificate of Origin (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md). Development needs Node >= 22.18 (`.nvmrc` is 22; CI also runs Node 24). Maintainer: Adam Gencel (sole maintainer).
+MIT, see [LICENSE](LICENSE). Contributions are welcome under the Developer Certificate of Origin (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md). Development needs Node >= 22.18 (`.nvmrc` is 22; CI runs Node 24 only). Maintainer: Adam Gencel (sole maintainer).
 
 ## Trademarks
 

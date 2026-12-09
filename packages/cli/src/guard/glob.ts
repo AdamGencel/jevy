@@ -19,7 +19,7 @@ import { UsageError } from "./errors.js";
  * a name, `my docs/plan.md`, is allowed).
  *
  * `@jevyjs/core`'s loader restates this rule as `assertGlob` in its
- * `config.ts`. The CLI must not depend on core and core cannot import the
+ * `config/glob.ts`. The CLI must not depend on core and core cannot import the
  * CLI, so the rule is written twice on purpose; the table of globs in
  * `glob.test.ts` and in core's `config.test.ts` holds the two together.
  * Change one and you change the other.
