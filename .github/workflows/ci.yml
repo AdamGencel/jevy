@@ -23,9 +23,9 @@ jobs:
       matrix:
         node: [24]
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
@@ -49,21 +49,21 @@ jobs:
     timeout-minutes: 10
     steps:
       # The change under review, with its history for the merge base.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: head
           fetch-depth: 0
       # The guard is built from the base branch, so a pull request cannot
       # weaken the guard that checks it. A pull request can still edit this
       # workflow; that shows in its diff.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.base_ref }}
           path: base
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: base/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
