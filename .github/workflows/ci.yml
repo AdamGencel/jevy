@@ -48,17 +48,58 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # The change under review, with its history for the merge base.
       - uses: actions/checkout@v4
         with:
+          path: head
           fetch-depth: 0
+      # The guard is built from the base branch, so a pull request cannot
+      # weaken the guard that checks it. A pull request can still edit this
+      # workflow; that shows in its diff.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
       - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: base/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
+          cache-dependency-path: base/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+        working-directory: base
       - run: pnpm --filter @jevyjs/cli build
+        working-directory: base
+      # The findings go to the run's summary. A finding for review does not
+      # fail the job, so it is also raised as a warning: a green check would
+      # otherwise hide it in the log.
       - name: jevy guard
+        working-directory: head
+        shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: node packages/cli/dist/bin.js guard --base "origin/${BASE_REF}" --merge-base --head HEAD
+        run: |
+          guard() {
+            node "${GITHUB_WORKSPACE}/base/packages/cli/dist/bin.js" guard \
+              --base "origin/${BASE_REF}" --merge-base --head HEAD "$@"
+          }
+          set +e
+          guard | tee "${RUNNER_TEMP}/guard.txt"
+          code="${PIPESTATUS[0]}"
+          set -e
+          {
+            echo "### jevy guard"
+            echo
+            echo '````text'
+            cat "${RUNNER_TEMP}/guard.txt"
+            echo '````'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${code}" -le 1 ]; then
+            review="$(guard --json --fail-on never | jq '.summary.review')"
+            if [ "${review}" != "0" ]; then
+              echo "::warning title=jevy guard::${review} finding(s) need a review. They are in this run's summary."
+            fi
+          fi
+          exit "${code}"
