@@ -561,10 +561,14 @@ describe("openGitRepo on a repository that hides a change", REAL_GIT, () => {
         rmSync(join(repo.dir, "tests/a.spec.ts"));
         execFileSync("mkfifo", [join(repo.dir, "tests/a.spec.ts")]);
         const { reader } = await tree(repo.dir);
-        for (const asking of [
-          reader.readHead("tests/a.spec.ts"),
-          reader.existsInHead("tests/a.spec.ts"),
+        // Each call starts only when its turn comes. Started together, the
+        // second could reject while the first was still being checked, and
+        // Node reports a rejection nobody is waiting for as unhandled.
+        for (const ask of [
+          () => reader.readHead("tests/a.spec.ts"),
+          () => reader.existsInHead("tests/a.spec.ts"),
         ]) {
+          const asking = ask();
           await expect(asking).rejects.toBeInstanceOf(GuardError);
           await expect(asking).rejects.toThrow(
             /^tests\/a\.spec\.ts is not a regular file \(it is a FIFO\)/,
