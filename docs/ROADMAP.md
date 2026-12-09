@@ -178,4 +178,4 @@ How each test has behaved over time: passes, failures, flakes, durations, verdic
 
 ## Tracking
 
-Each step becomes a GitHub milestone with issues. Changes to this roadmap go through PRs.
+Each step is cut into slices, one Linear ticket each, by the `cut-step` skill in `.claude/skills/`. Steps 1 to 3 were built from work packages instead; the plans for steps 2 and 3 are in [plans/](plans/). Changes to this roadmap go through PRs.

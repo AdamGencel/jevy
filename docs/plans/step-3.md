@@ -124,7 +124,7 @@ Exports to add: `DeciderError`, the config types.
 Owns: `packages/core/src/snapshot.ts`, `validate.ts`, `normalise.ts`, `redact.ts`, `prune.ts`, `project.ts`, a new `render.ts`, and their tests, including `golden-hash.test.ts`.
 
 - **`url?: string` on `AccessibilityNode`** _(proposal)_. Validated as a string. Redacted with the text rules. Normalised to scheme, host and path: the query string and fragment are dropped, because that is where session tokens and signed links live and where volatile ids would make the hash unstable. A relative URL stays relative. The field is hashed, so a "Pay" link that points somewhere new is a new hash. Pruning shortens it on the root like the other text fields.
-- **The golden-hash rule in `AGENTS.md` applies.** Bump `SNAPSHOT_RULES_VERSION` to 3, then regenerate the literals, and add a ninth golden snapshot with a link. Never regenerate without the bump.
+- **The golden-hash rule in `CONTRIBUTING.md` applies.** Bump `SNAPSHOT_RULES_VERSION` to 3, then regenerate the literals, and add a ninth golden snapshot with a link. Never regenerate without the bump.
 - **`renderSnapshot(tree): string`** in `render.ts`: the compact form for a prompt, in the indented style of Playwright's aria snapshot (`- button "Pay" [disabled]`, `- textbox "PIN": [REDACTED]`, `/url` as a child line). It renders only the fields core hashes, in a fixed order, and is a pure function of the tree it is given. It lives in core so that the Kev and Jev adapters can share it in step 11.
 - **`isSecretFieldName(text): boolean`**: the existing rule for names that mean a secret (password, passcode, private key and the rest), exported for 3f. No behaviour change.
 
