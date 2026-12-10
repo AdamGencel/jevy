@@ -75,7 +75,7 @@ function isControl(code: number): boolean {
  * the order it was written, so a crafted name cannot print a fake summary,
  * clear the terminal line, or show its text reversed.
  */
-function printable(text: string): string {
+export function printable(text: string): string {
   let out = "";
   for (const char of text) {
     const code = char.charCodeAt(0);

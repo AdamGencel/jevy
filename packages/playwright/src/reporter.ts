@@ -18,6 +18,19 @@ import type {
   TestCase,
   TestResult,
 } from "@playwright/test/reporter";
+import {
+  buildFingerprints,
+  serialiseFingerprints,
+} from "./fingerprint/build.js";
+import type { FingerprintAttempt } from "./fingerprint/build.js";
+import {
+  FINGERPRINTS_FILE,
+  FINGERPRINT_ATTACHMENT_CONTENT_TYPE,
+  FINGERPRINT_ATTACHMENT_NAME,
+  FingerprintError,
+  parseFingerprint,
+} from "./fingerprint/schema.js";
+import type { TestFingerprint } from "./fingerprint/schema.js";
 import { buildReport, serialiseReport } from "./report/build.js";
 import type { ReportAttempt, ReportTest } from "./report/build.js";
 import {
@@ -34,6 +47,7 @@ export const DEFAULT_REPORT_PATH = "jevy-report/report.json";
 /**
  * Options from `reporter: [["@jevyjs/playwright/reporter", { … }]]`.
  * `outputFile`: the report's path, relative to the Jevy root unless absolute.
+ * The test fingerprints go beside it, as `fingerprints.json`.
  * `root`: the Jevy root, relative to the working directory unless absolute.
  * Without it the root is the Playwright config file's directory, or `rootDir`
  * when there is no config file: the rule the matcher uses for `spec`.
@@ -50,7 +64,10 @@ export interface JevyReporterOptions {
 }
 
 /**
- * Collects the entries the matcher attaches and writes `report.json`.
+ * Collects the entries the matcher attaches and writes `report.json`, and
+ * collects the fingerprint each test attaches and writes `fingerprints.json`
+ * beside it. The two files fail apart: a malformed fingerprint does not cost
+ * the run its report, nor the other way round.
  *
  * Entries travel from workers as attachments, so no worker writes the file
  * and parallel runs cannot race on it. The reporter only reports: it never
@@ -71,6 +88,8 @@ export default class JevyReporter implements Reporter {
   private root: string | undefined;
   private readonly attempts: ReportAttempt[] = [];
   private readonly problems: string[] = [];
+  private readonly fingerprints: FingerprintAttempt[] = [];
+  private readonly fingerprintProblems: string[] = [];
   /** Attempts begun and not yet ended, so `onEnd` can find the unfinished. */
   private readonly running = new Map<TestResult, TestCase>();
 
@@ -130,6 +149,29 @@ export default class JevyReporter implements Reporter {
         `Jevy: report.json was not written (${path}):\n${messageOf(error)}`,
       );
     }
+    await this.writeFingerprints(join(dirname(path), FINGERPRINTS_FILE));
+  }
+
+  /**
+   * As the report is written: whole or not at all, a stale file removed so
+   * last run's fingerprints are not read as this run's, and the reason on
+   * stderr. Nothing is printed when it works: the report's line names the
+   * directory, and one line is what this reporter prints.
+   */
+  private async writeFingerprints(path: string): Promise<void> {
+    try {
+      if (this.fingerprintProblems.length > 0) {
+        throw new FingerprintError(this.fingerprintProblems.join("\n"));
+      }
+      const fingerprints = buildFingerprints(this.fingerprints);
+      await writeReplacing(path, serialiseFingerprints(fingerprints));
+    } catch (error) {
+      await removeStale(path);
+      writeLine(
+        process.stderr,
+        `Jevy: ${FINGERPRINTS_FILE} was not written (${path}):\n${messageOf(error)}`,
+      );
+    }
   }
 
   private record(
@@ -139,16 +181,29 @@ export default class JevyReporter implements Reporter {
   ): void {
     const root = this.root;
     if (root === undefined) return;
+    const identity = identityOf(test, root);
     try {
       this.attempts.push({
         testId: test.id,
         retry: result.retry,
         status,
-        test: identityOf(test, root),
+        test: identity,
         entries: entriesOf(test, result),
       });
     } catch (error) {
       this.problems.push(`${describeTest(test)}: ${messageOf(error)}`);
+    }
+    try {
+      this.fingerprints.push({
+        testId: test.id,
+        retry: result.retry,
+        test: identity,
+        fingerprint: fingerprintOf(result),
+      });
+    } catch (error) {
+      this.fingerprintProblems.push(
+        `${describeTest(test)}: ${messageOf(error)}`,
+      );
     }
   }
 
@@ -222,6 +277,15 @@ function parseOptions(options: unknown): JevyReporterOptions {
   const fields = options as Readonly<Record<string, unknown>>;
   const outputFile = optionalPath(fields, "outputFile");
   const root = optionalPath(fields, "root");
+  // Compared without case: on a macOS or Windows disk the two are one file.
+  if (
+    outputFile !== undefined &&
+    basename(outputFile).toLowerCase() === FINGERPRINTS_FILE
+  ) {
+    throw new ConfigError(
+      `Jevy reporter option outputFile must not be named ${FINGERPRINTS_FILE}: the test fingerprints are written under that name beside the report`,
+    );
+  }
   return {
     ...(outputFile !== undefined ? { outputFile } : {}),
     ...(root !== undefined ? { root } : {}),
@@ -262,7 +326,7 @@ function entriesOf(test: TestCase, result: TestResult): ReportAssertion[] {
           `A ${REPORT_ATTACHMENT_NAME} attachment has no body`,
         );
       }
-      const entry = parseReportEntry(decodeUtf8(one.body));
+      const entry = parseReportEntry(decodeUtf8(one.body, "A report entry"));
       if (entry.project !== project) {
         throw new ReportError(
           "A report entry's project is not the project its test ran in",
@@ -270,6 +334,35 @@ function entriesOf(test: TestCase, result: TestResult): ReportAssertion[] {
       }
       return entry;
     });
+}
+
+/**
+ * The fingerprint one attempt attached, or undefined when it attached none:
+ * the test was skipped, was declared with Playwright's own `test`, or was cut
+ * short before Jevy's fixture could attach it. More than one is a Jevy
+ * defect, since nothing says which is the test's.
+ */
+function fingerprintOf(result: TestResult): TestFingerprint | undefined {
+  const [one, ...others] = result.attachments.filter(
+    (attachment) => attachment.name === FINGERPRINT_ATTACHMENT_NAME,
+  );
+  if (one === undefined) return undefined;
+  if (others.length > 0) {
+    throw new FingerprintError(
+      `An attempt has more than one ${FINGERPRINT_ATTACHMENT_NAME} attachment`,
+    );
+  }
+  if (one.contentType !== FINGERPRINT_ATTACHMENT_CONTENT_TYPE) {
+    throw new FingerprintError(
+      `A ${FINGERPRINT_ATTACHMENT_NAME} attachment must be ${FINGERPRINT_ATTACHMENT_CONTENT_TYPE}`,
+    );
+  }
+  if (one.body === undefined) {
+    throw new FingerprintError(
+      `A ${FINGERPRINT_ATTACHMENT_NAME} attachment has no body`,
+    );
+  }
+  return parseFingerprint(decodeUtf8(one.body, "A fingerprint"));
 }
 
 /**
@@ -295,11 +388,11 @@ function describeTitles(suite: Suite | undefined): readonly string[] {
 }
 
 /** Fatal decoding: a replacement character would hide a corrupted entry. */
-function decodeUtf8(body: Buffer): string {
+function decodeUtf8(body: Buffer, what: string): string {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(body);
   } catch {
-    throw new ReportError("A report entry is not valid UTF-8");
+    throw new ReportError(`${what} is not valid UTF-8`);
   }
 }
 
@@ -310,8 +403,8 @@ function describeTest(test: TestCase): string {
 }
 
 /**
- * Write the report to a temporary file beside it, then rename it over the
- * target. A reader never sees half a report, and `rename` replaces a
+ * Write a file of the run (the report, the fingerprints) to a temporary
+ * file beside it, then rename it over the target. A reader never sees half a report, and `rename` replaces a
  * directory entry rather than following it, so a symbolic link planted at
  * the path cannot redirect the write. A symbolic link or anything else that
  * is not a regular file at the path is refused outright, so it is reported
@@ -366,7 +459,7 @@ function isNotFound(error: unknown): boolean {
 }
 
 /**
- * Remove last run's report so it is not read as this run's. Only a regular
+ * Remove last run's file so it is not read as this run's. Only a regular
  * file is removed: a symbolic link or a directory at the path is not ours to
  * delete. Either case, and a failure to remove, is said on stderr, not
  * thrown: the reporter never fails the run.
@@ -378,7 +471,7 @@ async function removeStale(path: string): Promise<void> {
     if (kind !== "file") {
       writeLine(
         process.stderr,
-        `Jevy: a stale report was not removed (${path}): it is not a regular file`,
+        `Jevy: a stale file was not removed (${path}): it is not a regular file`,
       );
       return;
     }
@@ -386,7 +479,7 @@ async function removeStale(path: string): Promise<void> {
   } catch (error) {
     writeLine(
       process.stderr,
-      `Jevy: a stale report could not be removed (${path}): ${messageOf(error)}`,
+      `Jevy: a stale file could not be removed (${path}): ${messageOf(error)}`,
     );
   }
 }

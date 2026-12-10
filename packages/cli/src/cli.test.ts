@@ -24,6 +24,8 @@ describe("jevy", () => {
     expect(result.stdout).toContain("jevy 0.0.1");
     expect(result.stdout).toContain("guard");
     expect(result.stdout).toContain("  hook ");
+    expect(result.stdout).toContain("  coverage ");
+    expect(result.stdout).toContain("jevy coverage --help");
     expect(result.stdout).toContain("jevy hook --help");
     expect(result.stdout).toContain("not implemented yet");
     expect(result.stderr).toBe("");
@@ -41,6 +43,24 @@ describe("jevy", () => {
     const result = await run(["guard"], "0.0.1");
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("jevy guard: --base is required");
+  });
+
+  it("routes coverage to its command", async () => {
+    const help = await run(["coverage", "--help"], "0.0.1");
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("Usage: jevy coverage");
+    const bad = await run(["coverage", "--nope"], "0.0.1");
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain("jevy coverage: unknown option '--nope'");
+  });
+
+  it("gives coverage the directory it is handed", async () => {
+    const result = await run(["coverage"], "0.0.1", {
+      coverage: { cwd: "/nowhere/project" },
+    });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("no app directory");
+    expect(result.stderr).toContain("/nowhere/project");
   });
 
   it("routes hook to its command", async () => {

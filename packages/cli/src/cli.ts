@@ -1,3 +1,4 @@
+import { runCoverage, type CoverageDeps } from "./coverage-view/command.js";
 import { runGuard, type GuardDeps } from "./guard/command.js";
 import { hookCrash, runHook } from "./hook/command.js";
 import { defaultHookDeps, type HookDeps } from "./hook/deps.js";
@@ -18,6 +19,8 @@ export interface RunOptions {
    * and a library caller is never made to wait on it.
    */
   readonly hook?: Partial<HookDeps>;
+  /** Replaces the working directory for `coverage`; tests use it. */
+  readonly coverage?: CoverageDeps;
 }
 
 function help(version: string): string {
@@ -26,19 +29,22 @@ function help(version: string): string {
 Usage: jevy <command> [options]
 
 Commands:
-  guard   Report tests, config and cached decisions weakened since a base ref.
-          Run \`jevy guard --help\` for its options.
-  hook    Hooks for a coding agent: block it from finishing while the checks
-          or the guard fail, and from editing a protected path.
-          Run \`jevy hook --help\` for its subcommands.
+  guard     Report tests, config and cached decisions weakened since a base ref.
+            Run \`jevy guard --help\` for its options.
+  hook      Hooks for a coding agent: block it from finishing while the checks
+            or the guard fail, and from editing a protected path.
+            Run \`jevy hook --help\` for its subcommands.
+  coverage  List each page of the app with the tests that visit it, and the
+            pages no test visits. Run the Playwright tests first.
+            Run \`jevy coverage --help\` for its options.
 
 Other Jevy commands are not implemented yet.
 `;
 }
 
 /**
- * Handle `jevy` arguments. `guard` and `hook` are the product commands so
- * far; anything else other than help or version is an unknown command.
+ * Handle `jevy` arguments. `guard`, `hook` and `coverage` are the product
+ * commands so far; anything else other than help or version is an unknown command.
  *
  * `hook` never rejects and never answers exit code 1, whatever goes wrong.
  * The other commands are as they were: an error nobody planned for rejects.
@@ -62,6 +68,12 @@ export async function run(
     return options.guard === undefined
       ? runGuard(argv.slice(1))
       : runGuard(argv.slice(1), options.guard);
+  }
+
+  if (command === "coverage") {
+    return options.coverage === undefined
+      ? runCoverage(argv.slice(1))
+      : runCoverage(argv.slice(1), options.coverage);
   }
 
   if (command === "hook") {

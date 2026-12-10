@@ -1,4 +1,4 @@
-// The executable is src/bin.ts. The app map, admission, cache and eval arrive in later steps.
+// The executable is src/bin.ts. Admission, cache and eval arrive in later steps.
 export { run, type CliResult, type RunOptions } from "./cli.js";
 export {
   GUARD_USAGE,
@@ -53,3 +53,28 @@ export {
 } from "./guard/protect.js";
 export { HOOK_USAGE, runHook, type HookDeps } from "./hook/command.js";
 export { claudeSettings, type ClaudeSettings } from "./hook/print.js";
+export {
+  COVERAGE_USAGE,
+  parseCoverageArgs,
+  runCoverage,
+  type CoverageDeps,
+  type CoverageOptions,
+} from "./coverage-view/command.js";
+export { CoverageError, CoverageUsageError } from "./coverage-view/errors.js";
+export {
+  parseFingerprints,
+  type TestPages,
+} from "./coverage-view/fingerprints.js";
+export {
+  buildCoverage,
+  formatCoverage,
+  type CoverageView,
+  type CoveredPage,
+} from "./coverage-view/view.js";
+export {
+  mapPages,
+  readAppDir,
+  type AppDir,
+  type AppMap,
+  type MappedPage,
+} from "./map/app-router.js";
