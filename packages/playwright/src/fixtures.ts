@@ -1,5 +1,16 @@
 import { test as base } from "@playwright/test";
-import type { Browser, BrowserContext } from "@playwright/test";
+import type { Browser, BrowserContext, TestInfo } from "@playwright/test";
+import {
+  FINGERPRINT_ATTACHMENT_CONTENT_TYPE,
+  FINGERPRINT_ATTACHMENT_NAME,
+  serialiseFingerprint,
+} from "./fingerprint/schema.js";
+import {
+  beginVisits,
+  endVisits,
+  pagesOf,
+  watchContext,
+} from "./fingerprint/visits.js";
 import { beginTest, beginWorker, endTest } from "./runtime.js";
 import type { DeciderOption } from "./runtime.js";
 import { rememberPasswordFields } from "./snapshot.js";
@@ -25,10 +36,32 @@ interface JevyWorkerFixtures {
 /** Contexts that already have the init script, so it is added once. */
 const remembering = new WeakSet<BrowserContext>();
 
+/**
+ * What Jevy does to every context a test can reach: watch its pages for the
+ * test fingerprint, and add the init script. The watch comes first and
+ * awaits nothing, so no navigation can happen before it.
+ */
 async function rememberOn(context: BrowserContext): Promise<void> {
+  watchContext(context);
   if (remembering.has(context)) return;
   remembering.add(context);
   await context.addInitScript(rememberPasswordFields);
+}
+
+/**
+ * Attach the test's fingerprint: the pages it visited. Every test declared
+ * with Jevy's `test` gets one, a test that visited nothing included, so the
+ * reporter can tell "visited no page" from "nothing was recorded".
+ */
+async function attachFingerprint(
+  testInfo: TestInfo,
+  visited: readonly string[],
+  baseURL: string | undefined,
+): Promise<void> {
+  await testInfo.attach(FINGERPRINT_ATTACHMENT_NAME, {
+    body: serialiseFingerprint({ pages: pagesOf(visited, baseURL) }),
+    contentType: FINGERPRINT_ATTACHMENT_CONTENT_TYPE,
+  });
 }
 
 /**
@@ -66,9 +99,10 @@ function rememberOnNewContexts(browser: Browser): () => void {
  * Playwright's `test`, extended for `toSatisfy`.
  *
  * - `decider`: an option fixture, so `test.use({ decider })` works per file.
- * - `context` and `browser`: Playwright's, with `rememberPasswordFields`
- *   installed on the test's context and on every context the browser
- *   creates for the test or a hook, so a password field a "show password"
+ * - `context` and `browser`: Playwright's, with the pages of the test's
+ *   context, and of every context the browser creates for the test or a
+ *   hook, watched for the test fingerprint, and with `rememberPasswordFields`
+ *   installed on them, so a password field a "show password"
  *   button switches to text is still blanked in the snapshot. The script
  *   adds one non-enumerable own property, `jevy.passwordFields`, to the
  *   page's `location`, and its own mutation observer and event listeners;
@@ -83,7 +117,11 @@ function rememberOnNewContexts(browser: Browser): () => void {
  *   "no" when that alone failed it, and none otherwise, so an answer that a
  *   later check contradicted never becomes a replayable record.
  *   `testInfo.status` and `testInfo.errors` are final there, after a soft
- *   failure too (checked on Playwright 1.63).
+ *   failure too (checked on Playwright 1.63). It also records the pages the
+ *   test visits, hooks included, and attaches them as the test's
+ *   fingerprint when the test ends, whatever its outcome. It is set up
+ *   before the test's context and torn down after it, so every navigation
+ *   has been reported by then.
  */
 export const test = base.extend<
   JevyTestOptions & JevyInternalFixtures,
@@ -113,18 +151,21 @@ export const test = base.extend<
     { scope: "worker", auto: true },
   ],
   _jevyTest: [
-    async ({ decider }, use, testInfo) => {
+    async ({ decider, baseURL }, use, testInfo) => {
       const run = beginTest(testInfo, decider);
+      beginVisits();
       try {
         await use(undefined);
       } finally {
         endTest(testInfo);
       }
+      const visited = endVisits();
       await run.finish({
         status: testInfo.status,
         expectedStatus: testInfo.expectedStatus,
         errors: testInfo.errors,
       });
+      await attachFingerprint(testInfo, visited, baseURL);
     },
     { auto: true },
   ],

@@ -145,6 +145,10 @@ The routes, pages and API endpoints of an app, read from its code.
 What one test did in a real run: the pages it visited, the elements it used, what it asserted, the endpoints it called and the client code it ran.
 _Avoid_: fingerprint alone
 
+**Coverage view**:
+The app map joined with the test fingerprints: which parts of the app are covered, by which tests, and which are not.
+_Avoid_: coverage alone, where code coverage could be meant
+
 **Admission check**:
 The check between "a test was proposed" and "the test joins the suite".
 

@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: early, not yet on npm.** What works today, from a clone of this repo: `jevy guard`, the agent hooks and protected paths, the `toSatisfy` matcher for Playwright with its `report.json`, the generic LLM decider, and the decision layer under them (three verdicts, snapshot hashing, redaction, the decision cache with replay). `toSatisfy` is advisory by default until its accuracy is measured (step 4). The app map, the admission check for new tests, the planner, generator and healer, the report page, `eval` and the wallet pack are planned and marked as such below. Only a placeholder `@jevyjs/cli` 0.0.1 is on npm. Design: [docs/DESIGN.md](docs/DESIGN.md) · Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Undecided: [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md)
+> **Status: early, not yet on npm.** What works today, from a clone of this repo: `jevy guard`, the agent hooks and protected paths, the `toSatisfy` matcher for Playwright with its `report.json`, `jevy coverage` for the static pages of a Next.js app, the generic LLM decider, and the decision layer under them (three verdicts, snapshot hashing, redaction, the decision cache with replay). `toSatisfy` is advisory by default until its accuracy is measured (step 4). The rest of the app map and of the test fingerprint, the admission check for new tests, the planner, generator and healer, the report page, `eval` and the wallet pack are planned and marked as such below. Only a placeholder `@jevyjs/cli` 0.0.1 is on npm. Design: [docs/DESIGN.md](docs/DESIGN.md) · Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Undecided: [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md)
 
 Coding agents now write much of the code and many of the tests. A written test is no longer the scarce thing. A result you can trust is. **Jevy is an open-source test framework for teams whose code and tests are mostly written by coding agents.** It runs on Playwright, and does six jobs:
 
@@ -217,6 +217,44 @@ The first three reasons are replay misses and appear only in `replay` mode; in a
 - Sharded runs merged from blob reports keep the attachments, so `merge-reports` with Jevy's reporter writes one `report.json`.
 - The thresholds (0.8 and 0.5) are placeholders until accuracy is measured (step 4).
 
+### `jevy coverage`
+
+Lists each page of your app with the tests that visit it, and the pages no test visits. No model is involved, and nothing in the app is run.
+
+    npx playwright test    # with Jevy's reporter; writes jevy-report/fingerprints.json
+    jevy coverage
+
+    jevy coverage: 2 of 3 pages are visited by a test (the last run recorded 2 tests)
+
+    /  (app/page.tsx)
+      tests/about.spec.ts › about is one click from home [chromium]
+      tests/home.spec.ts › home › shows the heading [chromium]
+
+    /about  (app/about/page.tsx)
+      tests/about.spec.ts › about is one click from home [chromium]
+
+    /pricing  (app/pricing/page.tsx)
+      uncovered: no test visits this page
+
+It joins two things.
+
+- **The app map** is read from file paths in a Next.js App Router directory (`app`, else `src/app`, or `--app <dir>`). A page is a file named `page.js`, `.jsx`, `.ts` or `.tsx`, and its route is its folders. A page file that is a symbolic link counts. A directory that is a symbolic link is not walked into; it is listed under "Not followed", so its pages are not dropped unseen. Nothing is stored: the map is rebuilt on each run.
+- **The test fingerprints** are recorded as the tests run. Every test declared with Jevy's `test` notes the pages it visits: each navigation of a page's main frame, whether from a `goto`, a click, a redirect or a client-side route change, in the test and in its `beforeEach` and `afterEach` hooks. A page opened in `beforeAll` and shared by several tests counts for each of them, from where it is when the test begins. The reporter writes them to `fingerprints.json` beside `report.json` (`--fingerprints <file>` reads another path). A page is recorded as its path, with no host, query string or fragment, so the file is the same on a laptop and in CI. The path passes through the built-in redaction rules, percent-encoded or not: a part that matches one (an email address, a key, a phone number) is written as `[REDACTED]`. An identifier no rule knows, such as a UUID or a session id, is written as it is. Like `report.json`, it is run output and is not meant to be committed.
+
+The output is sorted and holds no timestamps or machine paths, so two runs over the same tests print the same bytes. The first line says how many tests the last run recorded: after a run of one file, the pages only the other files visit read as uncovered, and that count is how you can tell. The command exits `0` whenever it prints the view, uncovered pages or not: it reports and does not gate. It exits `2` on a usage error, or when it finds no app directory or no fingerprints file. A missing fingerprints file is never read as "no test visits anything".
+
+Known limits. This is the first slice of step 5.
+
+- Only static pages are mapped. A page under a dynamic segment (`[id]`), a route group (`(shop)`) or a parallel route (`@modal`) is listed under "Not mapped yet" and not given a route. API endpoints (`route.*`), other routers, a custom `pageExtensions` list and a `basePath` are not read.
+- A fingerprint holds pages only. The elements a test uses, what it asserts, the endpoints it calls and the client code it runs are planned.
+- The app is the origin of the test's `baseURL`; a visit to another site is left out. A test with no `baseURL` keeps the pages of every site it visits, because nothing says which one is the app.
+- The `baseURL` origin is compared exactly: with a `baseURL` on `localhost`, a visit to the same app at `127.0.0.1` is left out.
+- A test declared with Playwright's own `test`, and a skipped test, has no fingerprint. Pages opened in a browser you launch yourself (`chromium.launch()`), or in a context from `launchPersistentContext`, are not recorded. A navigation in `afterAll` belongs to no test.
+- A navigation the test does not wait for may or may not be recorded, so a test that ends on one can have a different fingerprint from run to run. On a page shared between tests, such a late navigation counts for the next test.
+- A static route that itself matches a redaction rule (a folder named like a phone number, say) is recorded as `[REDACTED]` and so never matched: it reads as uncovered.
+- Test files must be inside the Jevy root, the directory of the Playwright config; otherwise `fingerprints.json` is not written and the reporter says why.
+- There is no JSON output yet, no critical areas, and no `jevy map` command.
+
 ### The decision layer and the snapshot bridge
 
 `toSatisfy` is built on `@jevyjs/core` and the snapshot bridge in `@jevyjs/playwright`, which you can also use directly, for example outside a Playwright test. The decider is anything that implements the `Decider` interface: `llmDecider({ adapter, model })` from `@jevyjs/deciders-llm`, or your own.
@@ -263,7 +301,7 @@ In roadmap order. Everything in this section is intended usage and will change. 
 
 **Measuring the two risky assumptions (step 4).** How often the hash of an unchanged real page changes, and how often a model judge is right. The result decides when a project should switch `toSatisfy` to blocking and whether the cache key keeps its current shape.
 
-**The app map and test fingerprints (step 5).** Jevy reads your routes, pages and API endpoints from the codebase, and records what each test visits, clicks, checks and executes. You mark the critical areas. The result shows what is covered, by which tests, and what is not.
+**The app map and test fingerprints (step 5).** Jevy reads your routes, pages and API endpoints from the codebase, and records what each test visits, clicks, checks and executes. You mark the critical areas. The result shows what is covered, by which tests, and what is not. The first slice works today: static pages and the tests that visit them (`jevy coverage`, above).
 
 **Tests that earn their place (step 6).** An admission check for every new test, whoever wrote it. It must trace to a line in a short plan a person approved, must not duplicate an existing test, and must either cover something uncovered or catch a deliberately planted bug that nothing else catches. `jevy suite` lists existing tests that add nothing.
 
@@ -332,8 +370,8 @@ The last column says what is implemented today.
 | Package                | Purpose                                                                                                             | Today                            |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
 | `@jevyjs/core`         | Decider contract, verdicts, snapshot hashing, redaction, pruning, decision cache, config                            | Implemented                      |
-| `@jevyjs/playwright`   | Page snapshots, the `toSatisfy` matcher and the `report.json` reporter; later test fingerprints and the report page | Snapshots, `toSatisfy`, reporter |
-| `@jevyjs/cli`          | The `jevy` command: `guard` and `hook`; later the app map, admission, the agents, `cache`, `eval`, `init`           | `guard` and `hook`               |
+| `@jevyjs/playwright`   | Page snapshots, the `toSatisfy` matcher, the `report.json` reporter and test fingerprints; later the report page    | Snapshots, `toSatisfy`, reporter, the pages in a fingerprint |
+| `@jevyjs/cli`          | The `jevy` command: `guard`, `hook` and `coverage`; later the full app map, admission, the agents, `cache`, `eval`, `init` | `guard`, `hook`, `coverage` for static pages |
 | `@jevyjs/deciders-llm` | Generic adapter for any LLM, and a fake decider for tests                                                           | Implemented                      |
 | `@jevyjs/deciders-jev` | TypeSafe AI Jev adapter                                                                                             | Stub                             |
 | `@jevyjs/deciders-kev` | Kev (local, open-weight) adapter                                                                                    | Stub                             |
@@ -343,7 +381,7 @@ This repository holds only the packages. No sample app ships with it.
 
 ## Privacy
 
-A hosted decider, including a cloud LLM behind the generic adapter, receives page content as a redacted accessibility snapshot, plus the redacted question. A link's URL is part of the snapshot, cut to scheme, host and path; a token in a link's path is sent unless a `redact` rule matches it. Jevy does not send screenshots. To keep page content on your machine, use a local model. API keys are read from environment variables and must never be committed; the config holds the variable's name, not the key. Decision records hold the question, the answer and hashes, never the page. See [DESIGN.md § Security and privacy](docs/DESIGN.md#10-security-and-privacy).
+A hosted decider, including a cloud LLM behind the generic adapter, receives page content as a redacted accessibility snapshot, plus the redacted question. A link's URL is part of the snapshot, cut to scheme, host and path; a token in a link's path is sent unless a `redact` rule matches it. Jevy does not send screenshots. To keep page content on your machine, use a local model. API keys are read from environment variables and must never be committed; the config holds the variable's name, not the key. Decision records hold the question, the answer and hashes, never the page. `fingerprints.json` holds the paths of the pages each test visited, with no host or query string; a part of a path that matches a built-in redaction rule (a key, a token of a known shape, an email address) is redacted, an identifier no rule knows is written as it is, and your own `redact` rules are not applied to it yet. See [DESIGN.md § Security and privacy](docs/DESIGN.md#10-security-and-privacy).
 
 ## Contributing and licence
 

@@ -19,6 +19,12 @@ import type {
   TestResult,
 } from "@playwright/test/reporter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  buildFingerprints,
+  serialiseFingerprints,
+} from "./fingerprint/build.js";
+import { serialiseFingerprint } from "./fingerprint/schema.js";
+import type { JevyFingerprints } from "./fingerprint/schema.js";
 import { buildReport, serialiseReport } from "./report/build.js";
 import { serialiseReportEntry } from "./report/schema.js";
 import type { JevyReport, ReportAssertion } from "./report/schema.js";
@@ -95,6 +101,17 @@ function attachment(body: string, extra: Partial<Attachment> = {}): Attachment {
     body: Buffer.from(body, "utf8"),
     ...extra,
   };
+}
+
+/** A test's fingerprint, as Jevy's fixture attaches it when the test ends. */
+function fingerprint(
+  pages: readonly string[],
+  extra: Partial<Attachment> = {},
+): Attachment {
+  return attachment(serialiseFingerprint({ pages }), {
+    name: "jevy-fingerprint",
+    ...extra,
+  });
 }
 
 function result(
@@ -424,7 +441,10 @@ describe("JevyReporter: writing the report", () => {
 
   it("writes through a temporary file, leaving nothing else behind", async () => {
     await run(new JevyReporter(), dir, []);
-    expect(await readdir(join(dir, "jevy-report"))).toEqual(["report.json"]);
+    expect(await readdir(join(dir, "jevy-report"))).toEqual([
+      "fingerprints.json",
+      "report.json",
+    ]);
   });
 
   it("refuses to write through a symlink at the output path", async () => {
@@ -437,7 +457,11 @@ describe("JevyReporter: writing the report", () => {
     expect(outcome).toBeUndefined();
     expect(await readFile(outside, "utf8")).toBe("precious\n");
     expect((await lstat(link)).isSymbolicLink()).toBe(true);
-    expect(await readdir(join(dir, "jevy-report"))).toEqual(["report.json"]);
+    // The fingerprints are a file of their own and are still written.
+    expect(await readdir(join(dir, "jevy-report"))).toEqual([
+      "fingerprints.json",
+      "report.json",
+    ]);
     expect(stderr.join("")).toContain("report.json was not written");
     expect(stderr.join("")).toContain("symbolic link");
   });
@@ -570,6 +594,204 @@ describe("JevyReporter: malformed entries fail the report loudly", () => {
       "not valid JSON",
     );
     expect(stderr.join("")).not.toContain("secret page text");
+  });
+});
+
+describe("JevyReporter: the test fingerprints", () => {
+  const file = (): string => join(dir, "jevy-report", "fingerprints.json");
+
+  /** A test whose file is under the Jevy root, as a fingerprinted one must be. */
+  const inRoot = (id: string): TestCase =>
+    testCase(id, "chromium", join(dir, "tests", "a.spec.ts"));
+
+  async function readFingerprints(): Promise<JevyFingerprints> {
+    return JSON.parse(await readFile(file(), "utf8")) as JevyFingerprints;
+  }
+
+  it("writes fingerprints.json in the directory report.json is in", async () => {
+    await run(new JevyReporter(), dir, [
+      [
+        testCase("t1", "chromium", join(dir, "tests", "a.spec.ts"), ["group"]),
+        result(0, [fingerprint(["/", "/about"])]),
+      ],
+    ]);
+    expect(await readFile(file(), "utf8")).toBe(
+      serialiseFingerprints(
+        buildFingerprints([
+          {
+            testId: "t1",
+            retry: 0,
+            test: {
+              spec: "tests/a.spec.ts",
+              project: "chromium",
+              test: ["group", "a test"],
+            },
+            fingerprint: { pages: ["/", "/about"] },
+          },
+        ]),
+      ),
+    );
+    // Still one line, about the report: the fingerprints are found beside it.
+    expect(stdout).toEqual([]);
+    expect(stderr).toHaveLength(1);
+  });
+
+  it("follows outputFile to another directory", async () => {
+    await run(new JevyReporter({ outputFile: "out/jevy.json" }), dir, [
+      [inRoot("t1"), result(0, [fingerprint(["/"])])],
+    ]);
+    expect(existsSync(join(dir, "out", "fingerprints.json"))).toBe(true);
+    expect(existsSync(join(dir, "jevy-report"))).toBe(false);
+  });
+
+  it("refuses an outputFile named as the fingerprints are", () => {
+    // The second file written would replace the first.
+    expect(() => new JevyReporter({ outputFile: "fingerprints.json" })).toThrow(
+      ConfigError,
+    );
+    expect(
+      () => new JevyReporter({ outputFile: "out/Fingerprints.JSON" }),
+    ).toThrow(ConfigError);
+  });
+
+  it("lists no test when none attached a fingerprint", async () => {
+    await run(new JevyReporter(), dir, [[inRoot("t1"), result(0, [])]]);
+    expect(await readFingerprints()).toEqual({
+      v: 1,
+      tool: "jevy-fingerprints",
+      tests: [],
+    });
+  });
+
+  it("keeps the last attempt of a retried test", async () => {
+    await run(new JevyReporter(), dir, [
+      [inRoot("t1"), result(0, [fingerprint(["/"])], "failed")],
+      [inRoot("t1"), result(1, [fingerprint(["/", "/about"])])],
+    ]);
+    const { tests } = await readFingerprints();
+    expect(tests.map((one) => one.pages)).toEqual([["/", "/about"]]);
+  });
+
+  it("keeps the fingerprint of a test that failed", async () => {
+    await run(
+      new JevyReporter(),
+      dir,
+      [[inRoot("t1"), result(0, [fingerprint(["/"])], "failed")]],
+      undefined,
+      "failed",
+    );
+    expect((await readFingerprints()).tests).toHaveLength(1);
+  });
+
+  it("is refused for a test file outside the Jevy root, with the fix", async () => {
+    await run(new JevyReporter(), dir, [
+      [
+        testCase("t1", "chromium", "/elsewhere/tests/a.spec.ts"),
+        result(0, [fingerprint(["/"])]),
+      ],
+    ]);
+    expect(existsSync(file())).toBe(false);
+    expect(stderr.join("")).toContain("fingerprints.json was not written");
+    expect(stderr.join("")).toContain("root option");
+  });
+
+  it("writes nothing under --list", async () => {
+    await mkdir(join(dir, "jevy-report"), { recursive: true });
+    await writeFile(file(), "last run's fingerprints");
+    await run(new JevyReporter({ _mode: "list" }), dir, [
+      [inRoot("t1"), result(0, [fingerprint(["/"])])],
+    ]);
+    expect(await readFile(file(), "utf8")).toBe("last run's fingerprints");
+    expect(stderr).toEqual([]);
+  });
+
+  async function expectNoFingerprints(
+    attachments: readonly Attachment[],
+    fragment: string,
+  ): Promise<void> {
+    await mkdir(join(dir, "jevy-report"), { recursive: true });
+    await writeFile(file(), "stale");
+    const outcome = await run(new JevyReporter(), dir, [
+      [inRoot("t1"), result(0, attachments)],
+    ]);
+    expect(outcome).toBeUndefined();
+    expect(existsSync(file())).toBe(false);
+    expect(stderr.join("")).toContain("fingerprints.json was not written");
+    expect(stderr.join("")).toContain(fragment);
+    // A bad fingerprint is not a bad report.
+    expect(existsSync(join(dir, "jevy-report", "report.json"))).toBe(true);
+    expect(stderr.join("")).not.toContain("report.json was not written");
+  }
+
+  it("refuses a fingerprint that does not parse, and removes a stale file", async () => {
+    await expectNoFingerprints(
+      [attachment("/secret-path {", { name: "jevy-fingerprint" })],
+      "not valid JSON",
+    );
+    expect(stderr.join("")).not.toContain("secret-path");
+  });
+
+  it("refuses a fingerprint of the wrong shape", async () => {
+    await expectNoFingerprints(
+      [attachment('{"pages":["/b","/a"]}', { name: "jevy-fingerprint" })],
+      "code-unit order",
+    );
+  });
+
+  it("refuses two fingerprints from one attempt", async () => {
+    await expectNoFingerprints(
+      [fingerprint(["/"]), fingerprint(["/about"])],
+      "more than one",
+    );
+  });
+
+  it("refuses a fingerprint with the wrong content type", async () => {
+    await expectNoFingerprints(
+      [fingerprint(["/"], { contentType: "text/plain" })],
+      "application/json",
+    );
+  });
+
+  it("refuses a fingerprint with no body", async () => {
+    await expectNoFingerprints(
+      [
+        {
+          name: "jevy-fingerprint",
+          contentType: "application/json",
+          path: "/somewhere/on/disk",
+        },
+      ],
+      "no body",
+    );
+  });
+
+  it("refuses a body that is not UTF-8", async () => {
+    await expectNoFingerprints(
+      [fingerprint(["/"], { body: Buffer.from([0x7b, 0xff, 0x7d]) })],
+      "not valid UTF-8",
+    );
+  });
+
+  it("is still written when the report is refused", async () => {
+    await run(new JevyReporter(), dir, [
+      [inRoot("t1"), result(0, [attachment('{"spec":1}'), fingerprint(["/"])])],
+    ]);
+    expect(stderr.join("")).toContain("report.json was not written");
+    expect((await readFingerprints()).tests).toHaveLength(1);
+  });
+
+  it("refuses to write through a symlink", async () => {
+    const outside = join(dir, "outside.txt");
+    await writeFile(outside, "precious\n");
+    await mkdir(join(dir, "jevy-report"));
+    await symlink(outside, file());
+    await run(new JevyReporter(), dir, [
+      [inRoot("t1"), result(0, [fingerprint(["/"])])],
+    ]);
+    expect(await readFile(outside, "utf8")).toBe("precious\n");
+    expect((await lstat(file())).isSymbolicLink()).toBe(true);
+    expect(stderr.join("")).toContain("fingerprints.json was not written");
+    expect(stderr.join("")).toContain("symbolic link");
   });
 });
 
