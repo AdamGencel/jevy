@@ -439,7 +439,7 @@ describe("JevyReporter: writing the report", () => {
     expect(stderr).toEqual([]);
   });
 
-  it("writes through temporary files, leaving nothing else behind", async () => {
+  it("writes through a temporary file, leaving nothing else behind", async () => {
     await run(new JevyReporter(), dir, []);
     expect(await readdir(join(dir, "jevy-report"))).toEqual([
       "fingerprints.json",

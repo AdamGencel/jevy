@@ -5,18 +5,22 @@ import { expect, test } from "@jevyjs/playwright";
 
 // Each test visits pages one way. src/fingerprint/visits.runs.test.ts reads
 // the fingerprints the run wrote and holds the expected pages, by title.
+// Each test also checks where it ended up, so it fails if the visit did not
+// happen; the server's heading is the path it served.
 const OTHER = process.env["JEVY_VISITS_OTHER_URL"] ?? "";
 
 test("a goto", async ({ page }) => {
   await page.goto("/a");
+  await expect(page.getByRole("heading", { name: "/a" })).toBeVisible();
 });
 
-test("no page at all", () => {
-  expect(1 + 1).toBe(2);
+test("no page at all", ({ browser }) => {
+  expect(browser.contexts()).toEqual([]);
 });
 
 test("a page set without a navigation", async ({ page }) => {
   await page.setContent("<h1>Inline</h1>");
+  await expect(page.getByRole("heading", { name: "Inline" })).toBeVisible();
 });
 
 test("the same page twice, and its query string and fragment", async ({
@@ -25,6 +29,7 @@ test("the same page twice, and its query string and fragment", async ({
   await page.goto("/a?token=s3cret-value");
   await page.goto("/a#section");
   await page.goto("/a");
+  await expect(page.getByRole("heading", { name: "/a" })).toBeVisible();
 });
 
 test("a click on a link", async ({ page }) => {
@@ -74,12 +79,16 @@ test("a context from browser.newContext()", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ baseURL });
   const page = await context.newPage();
   await page.goto("/own-context");
+  await expect(
+    page.getByRole("heading", { name: "/own-context" }),
+  ).toBeVisible();
   await context.close();
 });
 
 test("a page from browser.newPage()", async ({ browser, baseURL }) => {
   const page = await browser.newPage({ baseURL });
   await page.goto("/own-page");
+  await expect(page.getByRole("heading", { name: "/own-page" })).toBeVisible();
   await page.close();
 });
 
@@ -94,6 +103,7 @@ test.describe("hooks", () => {
 
   test("a visit in beforeEach and afterEach", async ({ page }) => {
     await page.goto("/body");
+    await expect(page.getByRole("heading", { name: "/body" })).toBeVisible();
   });
 });
 
@@ -113,6 +123,9 @@ test.describe("a base URL with a path", () => {
   test("the origin's pages", async ({ page }) => {
     await page.goto("/outside-prefix");
     await page.goto("inside");
+    await expect(
+      page.getByRole("heading", { name: "/prefix/inside" }),
+    ).toBeVisible();
   });
 });
 
@@ -124,6 +137,7 @@ test("a path that starts with two slashes", async ({ page, baseURL }) => {
 
 test("personal data in a path, percent-encoded", async ({ page }) => {
   await page.goto(`/unsubscribe/${encodeURIComponent("jane.doe@example.com")}`);
+  await expect(page).toHaveURL(/\/unsubscribe\/jane\.doe%40example\.com$/);
 });
 
 test.describe("a page opened in beforeAll", () => {
@@ -148,6 +162,9 @@ test.describe("a page opened in beforeAll", () => {
 
   test("second, which moves it", async () => {
     await shared.goto("/shared-next");
+    await expect(
+      shared.getByRole("heading", { name: "/shared-next" }),
+    ).toBeVisible();
   });
 
   test("third, which looks at where the second left it", async () => {
@@ -163,10 +180,14 @@ test.describe("a context a test leaves open", () => {
   test("the test that opens it", async ({ browser, baseURL }) => {
     const page = await browser.newPage({ baseURL });
     await page.goto("/left-open");
+    await expect(
+      page.getByRole("heading", { name: "/left-open" }),
+    ).toBeVisible();
   });
 
-  test("the test after it", () => {
-    expect(1 + 1).toBe(2);
+  test("the test after it", ({ browser }) => {
+    // The context is still open, and this test visited none of its pages.
+    expect(browser.contexts()).toHaveLength(1);
   });
 });
 
@@ -176,9 +197,11 @@ test.skip("a skipped test", async ({ page }) => {
 
 plain("a test declared with Playwright's own test", async ({ page }) => {
   await page.goto("/plain");
+  await expect(page.getByRole("heading", { name: "/plain" })).toBeVisible();
 });
 
 // Last, in the same worker as every test above: it must hold only its own.
 test("the last test", async ({ page }) => {
   await page.goto("/last");
+  await expect(page.getByRole("heading", { name: "/last" })).toBeVisible();
 });
