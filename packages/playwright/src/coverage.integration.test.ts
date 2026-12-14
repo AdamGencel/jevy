@@ -201,7 +201,7 @@ describe("jevy coverage, after the fixture app's tests", () => {
     }
   });
 
-  it("lists every page of the app, and nothing else", () => {
+  it("lists every static page of the app, and nothing else", () => {
     const pages = byRoute(passes[0]?.coverage.stdout ?? "");
     // app/layout.tsx is not a page, and the route group (shop) is in no route.
     expect([...pages.keys()]).toEqual([

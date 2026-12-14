@@ -177,7 +177,7 @@ describe("the app map, from the paths under a Next.js app directory", () => {
       "the catch-all segment [[...slug]] is not the last part of the route",
     ],
   ])(
-    "does not guess the route of a page under %s, and says why",
+    "does not guess the route of a page under %s, and says so",
     (_what, file, why) => {
       expect(mapApp([file, "page.tsx"])).toEqual({
         pages: [{ route: "/", file: "page.tsx" }],
@@ -327,7 +327,7 @@ describe("the app map, from the paths under a Next.js app directory", () => {
     expect(mapApp(["page.tsx"], ["b", "a/c"]).links).toEqual(["a/c", "b"]);
   });
 
-  it("lists the files it did not map in code-unit order", () => {
+  it("lists the pages it did not map in code-unit order", () => {
     expect(
       mapApp(["b/@x/page.tsx", "@a/route.ts", "B/@x/page.tsx"]).unmapped.map(
         (one) => one.file,

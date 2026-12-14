@@ -195,7 +195,7 @@ describe("jevy coverage", () => {
     );
   });
 
-  it("names the files whose route it cannot read", async () => {
+  it("names the pages whose route it does not read yet", async () => {
     await file("app/page.tsx");
     await file("app/@modal/login/page.tsx");
     await file("jevy-report/fingerprints.json", fingerprints([]));
