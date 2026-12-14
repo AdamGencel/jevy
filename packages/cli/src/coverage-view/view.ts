@@ -1,5 +1,12 @@
 import { printable } from "../guard/report.js";
-import type { AppMap, MappedPage } from "../map/app-router.js";
+import type {
+  AppMap,
+  MappedEndpoint,
+  MappedPage,
+  UnmappedFile,
+} from "../map/app-router.js";
+import { counted, leftOutLines, routeLine } from "../map/format.js";
+import { routeKey, routeMatcher } from "../map/match.js";
 import type { TestPages } from "./fingerprints.js";
 
 /**
@@ -16,8 +23,13 @@ export interface CoveredPage extends MappedPage {
 
 export interface CoverageView {
   readonly pages: readonly CoveredPage[];
-  /** Page files the map could not give a route (see `AppMap.unmapped`). */
-  readonly unmapped: readonly string[];
+  /**
+   * The API endpoints of the map. They carry no tests: a fingerprint does
+   * not record the endpoints a test calls yet.
+   */
+  readonly endpoints: readonly MappedEndpoint[];
+  /** Files the map could not give a route (see `AppMap.unmapped`). */
+  readonly unmapped: readonly UnmappedFile[];
   /** Linked directories the map did not walk into (see `AppMap.links`). */
   readonly links: readonly string[];
   /**
@@ -31,59 +43,48 @@ export interface CoverageView {
 /**
  * Join the map with the fingerprints. Pure: the same map and the same tests
  * in any order give the same view, so two runs print the same bytes.
+ *
+ * A visited path goes under the one route that serves it (`routeMatcher`):
+ * `/orders/42` under `/orders/[id]`. The endpoints take part in that choice
+ * and are given no tests: a test that opens `/api/health` in the browser
+ * has not visited the page of a catch-all route beside it. So does the
+ * route of a file the map does not list, such as a page in a parallel
+ * route; where a listed page has the same route, the visit is the page's.
  */
 export function buildCoverage(
   map: AppMap,
   tests: readonly TestPages[],
 ): CoverageView {
+  const serving = routeMatcher([
+    ...map.pages.map((page) => page.route),
+    ...map.endpoints.map((endpoint) => endpoint.route),
+    ...map.unmapped.flatMap(({ route }) =>
+      route === undefined ? [] : [route],
+    ),
+  ]);
   const visitors = new Map<string, Set<TestPages>>();
   for (const test of tests) {
     for (const page of test.pages) {
-      const key = pageKey(page);
+      const route = serving(page);
+      if (route === undefined) continue;
+      const key = routeKey(route);
       const seen = visitors.get(key) ?? new Set<TestPages>();
       seen.add(test);
       visitors.set(key, seen);
     }
   }
+  // By key, so two folders a browser cannot tell apart share their visits.
   const pages = map.pages.map((page) => ({
     ...page,
-    tests: [...(visitors.get(pageKey(page.route)) ?? [])].sort(compareTests),
+    tests: [...(visitors.get(routeKey(page.route)) ?? [])].sort(compareTests),
   }));
   return {
     pages,
+    endpoints: [...map.endpoints],
     unmapped: [...map.unmapped],
     links: [...map.links],
     recorded: tests.length,
   };
-}
-
-/**
- * One spelling for a route and for a visited path, so they can be compared.
- * A route is a folder name as the disk has it; a visited path is what the
- * browser wrote. They differ in three ways that do not make them different
- * pages: a trailing slash, percent-encoding (`/caf%C3%A9` for `/café`), and
- * the Unicode form of an accented letter (macOS may store `é` as two code
- * points).
- *
- * Each segment is decoded on its own. A segment that does not decode, or
- * decodes to something with a slash in it (`a%2Fb`), is kept as written:
- * an encoded slash is part of a name, not a step into a folder.
- */
-function pageKey(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
-  return trimmed
-    .split("/")
-    .map((segment) => decodeSegment(segment).normalize("NFC"))
-    .join("/");
-}
-
-function decodeSegment(segment: string): string {
-  try {
-    const decoded = decodeURIComponent(segment);
-    return decoded.includes("/") ? segment : decoded;
-  } catch {
-    return segment;
-  }
 }
 
 /** Human output: one block per page, one line per test. */
@@ -92,28 +93,33 @@ export function formatCoverage(view: CoverageView): string {
   for (const page of view.pages) {
     lines.push(
       "",
-      `${printable(page.route)}  (${printable(page.file)})`,
+      routeLine(page),
       ...(page.tests.length === 0
         ? ["  uncovered: no test visits this page"]
         : page.tests.map((test) => `  ${printable(testLabel(test))}`)),
     );
   }
-  if (view.unmapped.length > 0) {
-    lines.push(
-      "",
-      `Not mapped yet: ${count(view.unmapped.length)} under a dynamic segment, a route group or a parallel route`,
-      ...view.unmapped.map((file) => `  ${printable(file)}`),
-    );
-  }
-  if (view.links.length > 0) {
-    const links = view.links.length === 1 ? "link" : "links";
-    lines.push(
-      "",
-      `Not followed: ${String(view.links.length)} symbolic ${links} to a directory, whose pages are not listed`,
-      ...view.links.map((link) => `  ${printable(link)}`),
-    );
-  }
+  lines.push(...endpointLines(view.endpoints), ...leftOutLines(view));
   return `${lines.join("\n")}\n`;
+}
+
+/**
+ * The endpoints are listed so the view shows the whole map. They are not
+ * called covered or uncovered: nothing records which tests call them yet.
+ */
+function endpointLines(
+  endpoints: readonly MappedEndpoint[],
+): readonly string[] {
+  if (endpoints.length === 0) return [];
+  const callers =
+    endpoints.length === 1
+      ? "the tests that call it are"
+      : "the tests that call them are";
+  return [
+    "",
+    `API endpoints: ${String(endpoints.length)}, and ${callers} not recorded yet`,
+    ...endpoints.map((endpoint) => `  ${routeLine(endpoint)}`),
+  ];
 }
 
 function headline(view: CoverageView): string {
@@ -121,12 +127,8 @@ function headline(view: CoverageView): string {
   if (pages.length === 0) return "no page found";
   const covered = pages.filter((page) => page.tests.length > 0).length;
   const verb = pages.length === 1 ? "is" : "are";
-  const tests = `${String(view.recorded)} ${view.recorded === 1 ? "test" : "tests"}`;
-  return `${String(covered)} of ${count(pages.length)} ${verb} visited by a test (the last run recorded ${tests})`;
-}
-
-function count(pages: number): string {
-  return `${String(pages)} ${pages === 1 ? "page" : "pages"}`;
+  const tests = counted(view.recorded, "test");
+  return `${String(covered)} of ${counted(pages.length, "page")} ${verb} visited by a test (the last run recorded ${tests})`;
 }
 
 /** `spec › describe › title [project]`, the project left off when unnamed. */

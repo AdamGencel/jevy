@@ -72,9 +72,21 @@ export {
   type CoveredPage,
 } from "./coverage-view/view.js";
 export {
-  mapPages,
+  mapApp,
   readAppDir,
   type AppDir,
   type AppMap,
+  type MappedEndpoint,
   type MappedPage,
+  type UnmappedFile,
 } from "./map/app-router.js";
+export {
+  MAP_USAGE,
+  parseMapArgs,
+  runMap,
+  type MapDeps,
+  type MapOptions,
+} from "./map/command.js";
+export { MapError, MapUsageError } from "./map/errors.js";
+export { formatMap } from "./map/format.js";
+export { routeMatcher } from "./map/match.js";

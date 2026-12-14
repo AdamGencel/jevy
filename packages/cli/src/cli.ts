@@ -2,6 +2,7 @@ import { runCoverage, type CoverageDeps } from "./coverage-view/command.js";
 import { runGuard, type GuardDeps } from "./guard/command.js";
 import { hookCrash, runHook } from "./hook/command.js";
 import { defaultHookDeps, type HookDeps } from "./hook/deps.js";
+import { runMap, type MapDeps } from "./map/command.js";
 
 export interface CliResult {
   readonly code: number;
@@ -21,6 +22,8 @@ export interface RunOptions {
   readonly hook?: Partial<HookDeps>;
   /** Replaces the working directory for `coverage`; tests use it. */
   readonly coverage?: CoverageDeps;
+  /** Replaces the working directory for `map`; tests use it. */
+  readonly map?: MapDeps;
 }
 
 function help(version: string): string {
@@ -37,14 +40,18 @@ Commands:
   coverage  List each page of the app with the tests that visit it, and the
             pages no test visits. Run the Playwright tests first.
             Run \`jevy coverage --help\` for its options.
+  map       List every page and API endpoint of the app, read from its file
+            paths. No test run is needed.
+            Run \`jevy map --help\` for its options.
 
 Other Jevy commands are not implemented yet.
 `;
 }
 
 /**
- * Handle `jevy` arguments. `guard`, `hook` and `coverage` are the product
- * commands so far; anything else other than help or version is an unknown command.
+ * Handle `jevy` arguments. `guard`, `hook`, `coverage` and `map` are the
+ * product commands so far; anything else other than help or version is an
+ * unknown command.
  *
  * `hook` never rejects and never answers exit code 1, whatever goes wrong.
  * The other commands are as they were: an error nobody planned for rejects.
@@ -74,6 +81,12 @@ export async function run(
     return options.coverage === undefined
       ? runCoverage(argv.slice(1))
       : runCoverage(argv.slice(1), options.coverage);
+  }
+
+  if (command === "map") {
+    return options.map === undefined
+      ? runMap(argv.slice(1))
+      : runMap(argv.slice(1), options.map);
   }
 
   if (command === "hook") {

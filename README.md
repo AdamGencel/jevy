@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: early, not yet on npm.** What works today, from a clone of this repo: `jevy guard`, the agent hooks and protected paths, the `toSatisfy` matcher for Playwright with its `report.json`, `jevy coverage` for the static pages of a Next.js app, the generic LLM decider, and the decision layer under them (three verdicts, snapshot hashing, redaction, the decision cache with replay). `toSatisfy` is advisory by default until its accuracy is measured (step 4). The rest of the app map and of the test fingerprint, the admission check for new tests, the planner, generator and healer, the report page, `eval` and the wallet pack are planned and marked as such below. Only a placeholder `@jevyjs/cli` 0.0.1 is on npm. Design: [docs/DESIGN.md](docs/DESIGN.md) · Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Undecided: [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md)
+> **Status: early, not yet on npm.** What works today, from a clone of this repo: `jevy guard`, the agent hooks and protected paths, the `toSatisfy` matcher for Playwright with its `report.json`, `jevy map` and `jevy coverage` for the pages and API endpoints of a Next.js app, the generic LLM decider, and the decision layer under them (three verdicts, snapshot hashing, redaction, the decision cache with replay). `toSatisfy` is advisory by default until its accuracy is measured (step 4). The rest of the app map and of the test fingerprint, the admission check for new tests, the planner, generator and healer, the report page, `eval` and the wallet pack are planned and marked as such below. Only a placeholder `@jevyjs/cli` 0.0.1 is on npm. Design: [docs/DESIGN.md](docs/DESIGN.md) · Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Undecided: [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md)
 
 Coding agents now write much of the code and many of the tests. A written test is no longer the scarce thing. A result you can trust is. **Jevy is an open-source test framework for teams whose code and tests are mostly written by coding agents.** It runs on Playwright, and does six jobs:
 
@@ -224,7 +224,7 @@ Lists each page of your app with the tests that visit it, and the pages no test 
     npx playwright test    # with Jevy's reporter; writes jevy-report/fingerprints.json
     jevy coverage
 
-    jevy coverage: 2 of 3 pages are visited by a test (the last run recorded 2 tests)
+    jevy coverage: 4 of 6 pages are visited by a test (the last run recorded 4 tests)
 
     /  (app/page.tsx)
       tests/about.spec.ts › about is one click from home [chromium]
@@ -233,19 +233,40 @@ Lists each page of your app with the tests that visit it, and the pages no test 
     /about  (app/about/page.tsx)
       tests/about.spec.ts › about is one click from home [chromium]
 
+    /cart  (app/(shop)/cart/page.tsx)
+      uncovered: no test visits this page
+
+    /docs/[...slug]  (app/docs/[...slug]/page.tsx)
+      tests/docs.spec.ts › a guide is a page under docs [chromium]
+
+    /orders/[id]  (app/orders/[id]/page.tsx)
+      tests/orders.spec.ts › an order has its own page [chromium]
+
     /pricing  (app/pricing/page.tsx)
       uncovered: no test visits this page
 
+    API endpoints: 1, and the tests that call it are not recorded yet
+      /api/orders/[id]  (app/api/orders/[id]/route.ts)
+
+    Not mapped: 1 file
+      app/@modal/login/page.tsx  (under a parallel route, @modal)
+
 It joins two things.
 
-- **The app map** is read from file paths in a Next.js App Router directory (`app`, else `src/app`, or `--app <dir>`). A page is a file named `page.js`, `.jsx`, `.ts` or `.tsx`, and its route is its folders. A page file that is a symbolic link counts. A directory that is a symbolic link is not walked into; it is listed under "Not followed", so its pages are not dropped unseen. Nothing is stored: the map is rebuilt on each run.
+- **The app map** is what [`jevy map`](#jevy-map) prints: the pages and API endpoints of a Next.js App Router directory (`app`, else `src/app`, or `--app <dir>`), read from file paths. Nothing is stored: the map is rebuilt on each run.
 - **The test fingerprints** are recorded as the tests run. Every test declared with Jevy's `test` notes the pages it visits: each navigation of a page's main frame, whether from a `goto`, a click, a redirect or a client-side route change, in the test and in its `beforeEach` and `afterEach` hooks. A page opened in `beforeAll` and shared by several tests counts for each of them, from where it is when the test begins. The reporter writes them to `fingerprints.json` beside `report.json` (`--fingerprints <file>` reads another path). A page is recorded as its path, with no host, query string or fragment, so the file is the same on a laptop and in CI. The path passes through the built-in redaction rules, percent-encoded or not: a part that matches one (an email address, a key, a phone number) is written as `[REDACTED]`. An identifier no rule knows, such as a UUID or a session id, is written as it is. Like `report.json`, it is run output and is not meant to be committed.
+
+A visited address goes under the one route that serves it. The orders test above went to `/orders/42`, which `/orders/[id]` serves. When several routes fit, the view picks the one Next.js would: a static segment before a dynamic one, a dynamic one before a catch-all, a catch-all before an optional catch-all. So a visit to `/orders/new` counts for `app/orders/new/page.tsx` when that file exists, and not for `/orders/[id]`. An address that an API endpoint answers, or a page in a parallel route, is never counted for a dynamic page beside it.
 
 The output is sorted and holds no timestamps or machine paths, so two runs over the same tests print the same bytes. The first line says how many tests the last run recorded: after a run of one file, the pages only the other files visit read as uncovered, and that count is how you can tell. The command exits `0` whenever it prints the view, uncovered pages or not: it reports and does not gate. It exits `2` on a usage error, or when it finds no app directory or no fingerprints file. A missing fingerprints file is never read as "no test visits anything".
 
-Known limits. This is the first slice of step 5.
+Known limits. Step 5 is not finished.
 
-- Only static pages are mapped. A page under a dynamic segment (`[id]`), a route group (`(shop)`) or a parallel route (`@modal`) is listed under "Not mapped yet" and not given a route. API endpoints (`route.*`), other routers, a custom `pageExtensions` list and a `basePath` are not read.
+- API endpoints are listed without tests. Which tests call an endpoint is planned.
+- A visit is matched to a route by its path alone. A redirect or a rewrite in `next.config.*` or in middleware, a `basePath` and a locale prefix are not read, so a visit that one of them reroutes can count for the wrong route or for none.
+- A visit to an address the map does not know of can count for a dynamic route that fits it: a file in `public/`, or a file Next.js serves by another convention, such as `sitemap.ts`. A test that opens `/sitemap.xml` counts for `/[slug]` when the app has that route.
+- A path that was redacted whole, written `/[REDACTED]`, counts for no route. A path with one redacted part, such as `/users/[REDACTED]`, counts for the route that serves it.
+- The limits of the map itself are under [`jevy map`](#jevy-map).
 - A fingerprint holds pages only. The elements a test uses, what it asserts, the endpoints it calls and the client code it runs are planned.
 - The app is the origin of the test's `baseURL`; a visit to another site is left out. A test with no `baseURL` keeps the pages of every site it visits, because nothing says which one is the app.
 - The `baseURL` origin is compared exactly: with a `baseURL` on `localhost`, a visit to the same app at `127.0.0.1` is left out.
@@ -253,7 +274,7 @@ Known limits. This is the first slice of step 5.
 - A navigation the test does not wait for may or may not be recorded, so a test that ends on one can have a different fingerprint from run to run. On a page shared between tests, such a late navigation counts for the next test.
 - A static route that itself matches a redaction rule (a folder named like a phone number, say) is recorded as `[REDACTED]` and so never matched: it reads as uncovered.
 - Test files must be inside the Jevy root, the directory of the Playwright config; otherwise `fingerprints.json` is not written and the reporter says why.
-- There is no JSON output yet, no critical areas, and no `jevy map` command.
+- There is no JSON output yet and no critical areas.
 
 ### The decision layer and the snapshot bridge
 
@@ -293,6 +314,44 @@ What that gives you:
 - **A reason on every miss:** `no-entry`, `snapshot-changed`, `model-changed`, `redaction-changed` or `regated-below-threshold`.
 - **Redaction before anything is hashed, sent or written.** Built-in patterns cover keys, tokens, emails, phone numbers, seed phrases and password fields. A redaction that cannot be proven complete stops the call.
 
+### `jevy map`
+
+Lists every page and API endpoint of your app, each with its route and its file. It needs no test run and no model. It reads file paths only: no file of the app is opened or run.
+
+    jevy map
+
+    jevy map: 6 pages and 1 API endpoint
+
+    Pages
+      /  (app/page.tsx)
+      /about  (app/about/page.tsx)
+      /cart  (app/(shop)/cart/page.tsx)
+      /docs/[...slug]  (app/docs/[...slug]/page.tsx)
+      /orders/[id]  (app/orders/[id]/page.tsx)
+      /pricing  (app/pricing/page.tsx)
+
+    API endpoints
+      /api/orders/[id]  (app/api/orders/[id]/route.ts)
+
+    Not mapped: 1 file
+      app/@modal/login/page.tsx  (under a parallel route, @modal)
+
+The source is a Next.js App Router directory: `app`, else `src/app`, or `--app <dir>`. `--cwd <dir>` runs the command as if started there.
+
+- **A page** is a file named `page.js`, `.jsx`, `.ts` or `.tsx`. **An API endpoint** is a file named `route` with one of those endings.
+- **The route** is the file's folders. `[id]` is a dynamic segment, `[...slug]` a catch-all segment and `[[...slug]]` an optional one. A route group such as `(shop)` is left out of the route. Nothing under a private folder (`_components`) is a page.
+- **A file the map cannot give a route is named, with the reason,** under "Not mapped". That covers a file under a parallel route (`@modal`) or an intercepting route (`(..)photo`), a folder name with brackets or parentheses in a form the map does not know (`[[id]]`, `order-[id]`, `(shop`), and a catch-all segment that is not the last part of the route. It also covers `page.md` and `page.mdx`, which are pages only where `pageExtensions` says so, and a second file that serves what another file already serves: `page.js` beside `page.tsx`, `[id]` beside `[slug]`, or a page beside an optional catch-all. Next.js refuses to build those.
+- **Symbolic links.** A page or route file that is a symbolic link counts. A directory that is a symbolic link is not walked into; it is listed under "Not followed", so what is below it is not dropped unseen.
+
+The output is sorted and holds no timestamps or machine paths, so two runs print the same bytes. Nothing is written to your repo: the map is built again on each run. The command exits `0` when it prints the map and `2` on a usage error, or when the app directory is missing or holds a folder it cannot read.
+
+Known limits.
+
+- Only the Next.js App Router is read. The Pages Router (`pages/`) and other frameworks' routers are planned.
+- A custom `pageExtensions` list and a `basePath` are not read. A page with an ending other than the four above, `.md` and `.mdx` apart, is not named.
+- Files that Next.js turns into routes by another convention, such as `sitemap.ts`, `robots.ts` and `opengraph-image.tsx`, are not listed.
+- There is no JSON output yet.
+
 Details are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What is planned
@@ -301,7 +360,7 @@ In roadmap order. Everything in this section is intended usage and will change. 
 
 **Measuring the two risky assumptions (step 4).** How often the hash of an unchanged real page changes, and how often a model judge is right. The result decides when a project should switch `toSatisfy` to blocking and whether the cache key keeps its current shape.
 
-**The app map and test fingerprints (step 5).** Jevy reads your routes, pages and API endpoints from the codebase, and records what each test visits, clicks, checks and executes. You mark the critical areas. The result shows what is covered, by which tests, and what is not. The first slice works today: static pages and the tests that visit them (`jevy coverage`, above).
+**The app map and test fingerprints (step 5).** Jevy reads your routes, pages and API endpoints from the codebase, and records what each test visits, clicks, checks and executes. You mark the critical areas. The result shows what is covered, by which tests, and what is not. Two slices work today: the map of pages and API endpoints (`jevy map`, above), and the tests that visit each page (`jevy coverage`, above).
 
 **Tests that earn their place (step 6).** An admission check for every new test, whoever wrote it. It must trace to a line in a short plan a person approved, must not duplicate an existing test, and must either cover something uncovered or catch a deliberately planted bug that nothing else catches. `jevy suite` lists existing tests that add nothing.
 
@@ -371,7 +430,7 @@ The last column says what is implemented today.
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
 | `@jevyjs/core`         | Decider contract, verdicts, snapshot hashing, redaction, pruning, decision cache, config                            | Implemented                      |
 | `@jevyjs/playwright`   | Page snapshots, the `toSatisfy` matcher, the `report.json` reporter and test fingerprints; later the report page    | Snapshots, `toSatisfy`, reporter, the pages in a fingerprint |
-| `@jevyjs/cli`          | The `jevy` command: `guard`, `hook` and `coverage`; later the full app map, admission, the agents, `cache`, `eval`, `init` | `guard`, `hook`, `coverage` for static pages |
+| `@jevyjs/cli`          | The `jevy` command: `guard`, `hook`, `coverage` and `map`; later critical areas, admission, the agents, `cache`, `eval`, `init` | `guard`, `hook`, `coverage` for pages, `map` |
 | `@jevyjs/deciders-llm` | Generic adapter for any LLM, and a fake decider for tests                                                           | Implemented                      |
 | `@jevyjs/deciders-jev` | TypeSafe AI Jev adapter                                                                                             | Stub                             |
 | `@jevyjs/deciders-kev` | Kev (local, open-weight) adapter                                                                                    | Stub                             |
