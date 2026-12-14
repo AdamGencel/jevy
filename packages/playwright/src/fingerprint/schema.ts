@@ -9,8 +9,8 @@ import { JevyError } from "@jevyjs/core";
  * package. This file is the contract, so the parser accepts exactly the
  * documented shape: a typo or a new field on one side fails loudly.
  *
- * So far a fingerprint holds the pages a test visited. The elements it
- * used, what it asserted, the endpoints it called and the client code it ran
+ * So far a fingerprint holds the pages a test visited and the elements it
+ * used. What it asserted, the endpoints it called and the client code it ran
  * are planned (DESIGN.md §8.2).
  */
 
@@ -25,6 +25,18 @@ export const FINGERPRINTS_FILE = "fingerprints.json";
 /** A fingerprint, its attachment or the fingerprints file is malformed. */
 export class FingerprintError extends JevyError {}
 
+/**
+ * An element a test used, as a person would name it: "the Save button". It
+ * holds no value: what a test typed into a field is not part of what the
+ * test covers, and may be a secret.
+ */
+export interface UsedElement {
+  /** The element's ARIA role, as Playwright reads it: `button`, `textbox`. */
+  readonly role: string;
+  /** Its accessible name, redacted, on one line; "" when it has none. */
+  readonly name: string;
+}
+
 /** What one test did in one run. */
 export interface TestFingerprint {
   /**
@@ -32,6 +44,11 @@ export interface TestFingerprint {
    * with no host, query string or fragment (see `pagesOf`).
    */
   readonly pages: readonly string[];
+  /**
+   * Every element the test acted on (see `elements.ts`): each once, by role
+   * and then by name, in code-unit order.
+   */
+  readonly elements: readonly UsedElement[];
 }
 
 /** One test in `fingerprints.json`: who it is, then its fingerprint. */
@@ -53,8 +70,8 @@ export interface JevyFingerprints {
 
 /**
  * Parse one attached fingerprint. Throws `FingerprintError` on text that is
- * not JSON, an unknown or missing key, or a page list `pagesOf` could not
- * have produced.
+ * not JSON, an unknown or missing key, a page list `pagesOf` could not have
+ * produced, or an element list `sortedElements` could not have.
  */
 export function parseFingerprint(text: string): TestFingerprint {
   let value: unknown;
@@ -78,14 +95,33 @@ export function serialiseFingerprint(fingerprint: TestFingerprint): string {
 
 /** The same checks as `parseFingerprint`, on a value already parsed. */
 export function validateFingerprint(value: unknown): TestFingerprint {
+  const fields = exactObject(value, FINGERPRINT_KEYS, "A fingerprint");
+  return {
+    pages: validatePages(fields["pages"]),
+    elements: validateElements(fields["elements"]),
+  };
+}
+
+const FINGERPRINT_KEYS = ["pages", "elements"];
+const ELEMENT_KEYS = ["role", "name"];
+
+/**
+ * An object with exactly `keys`. The unknown key is named, the value never:
+ * an element with a `value` key is refused without repeating what it held.
+ */
+function exactObject(
+  value: unknown,
+  keys: readonly string[],
+  what: string,
+): Readonly<Record<string, unknown>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    fail("A fingerprint must be an object");
+    fail(`${what} must be an object`);
   }
-  const keys = Object.keys(value);
-  const unknown = keys.find((key) => key !== "pages");
+  const unknown = Object.keys(value).find((key) => !keys.includes(key));
   if (unknown !== undefined) fail(`unknown key ${unknown}`);
-  if (!keys.includes("pages")) fail("missing key pages");
-  return { pages: validatePages((value as { pages: unknown }).pages) };
+  const missing = keys.find((key) => !Object.hasOwn(value, key));
+  if (missing !== undefined) fail(`missing key ${missing}`);
+  return value as Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -117,6 +153,84 @@ function validatePages(value: unknown): readonly string[] {
     pages.push(page);
   }
   return pages;
+}
+
+/**
+ * A role as Playwright prints one: lower-case letters, digits and hyphens
+ * (`button`, `doc-abstract`). Jevy's own `generic` and `unknown` fit too.
+ */
+export const ELEMENT_ROLE = /^[a-z][a-z0-9-]*$/;
+
+/**
+ * A name on one line: words with single spaces between them, and no control
+ * character, so it cannot break a line or send a terminal a command. It may
+ * be empty. Invisible characters that are not control characters, such as a
+ * zero-width joiner or a direction override, are allowed: an emoji can need
+ * one. Whoever prints a name escapes them.
+ */
+export const ELEMENT_NAME = /^(?:[^\s\p{Cc}]+(?: [^\s\p{Cc}]+)*)?$/u;
+
+/**
+ * Each element once and in order, as for pages. Messages name the rule and
+ * never the name: a name is page text.
+ */
+function validateElements(value: unknown): readonly UsedElement[] {
+  if (!Array.isArray(value)) fail("elements must be an array");
+  const elements: UsedElement[] = [];
+  for (const one of value as readonly unknown[]) {
+    const element = validateElement(one);
+    const previous = elements.at(-1);
+    if (previous !== undefined && compareElements(previous, element) >= 0) {
+      fail(
+        "elements must be listed once each, by role and then by name, in code-unit order",
+      );
+    }
+    elements.push(element);
+  }
+  return elements;
+}
+
+function validateElement(value: unknown): UsedElement {
+  const { role, name } = exactObject(value, ELEMENT_KEYS, "An element");
+  if (typeof role !== "string" || !ELEMENT_ROLE.test(role)) {
+    fail(
+      "an element's role must be one word of lower-case letters, digits and hyphens",
+    );
+  }
+  if (typeof name !== "string" || !ELEMENT_NAME.test(name)) {
+    fail(
+      "an element's name must be text on one line, with single spaces and no control character",
+    );
+  }
+  return { role, name };
+}
+
+/**
+ * Each element once, by role and then by name: the order `fingerprints.json`
+ * and a test's attachment list them in. An order the recorder chose freely,
+ * the order of use for example, would make a test that fills two fields in
+ * another order a different test to compare.
+ */
+export function sortedElements(
+  elements: readonly UsedElement[],
+): readonly UsedElement[] {
+  const once = new Map<string, UsedElement>();
+  for (const { role, name } of elements) {
+    once.set(JSON.stringify([role, name]), { role, name });
+  }
+  return [...once.values()].sort(compareElements);
+}
+
+/** By role, then by name, each compared by code unit. */
+function compareElements(a: UsedElement, b: UsedElement): number {
+  return compareText(a.role, b.role) || compareText(a.name, b.name);
+}
+
+/** Code-unit order: `localeCompare` depends on the machine's locale. */
+function compareText(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }
 
 function fail(message: string): never {

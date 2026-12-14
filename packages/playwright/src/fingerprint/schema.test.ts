@@ -6,15 +6,33 @@ import {
   validateFingerprint,
 } from "./schema.js";
 
+const SAVE = { role: "button", name: "Save" };
+
+/** A fingerprint that is wrong only in its pages. */
+function withPages(pages: unknown): unknown {
+  return { pages, elements: [] };
+}
+
+/** A fingerprint that is wrong only in its elements. */
+function withElements(elements: unknown): unknown {
+  return { pages: [], elements };
+}
+
 describe("a test fingerprint, as a worker attaches it", () => {
   it("round-trips", () => {
-    const text = serialiseFingerprint({ pages: ["/", "/about"] });
-    expect(text).toBe('{"pages":["/","/about"]}');
-    expect(parseFingerprint(text)).toEqual({ pages: ["/", "/about"] });
+    const fingerprint = { pages: ["/", "/about"], elements: [SAVE] };
+    const text = serialiseFingerprint(fingerprint);
+    expect(text).toBe(
+      '{"pages":["/","/about"],"elements":[{"role":"button","name":"Save"}]}',
+    );
+    expect(parseFingerprint(text)).toEqual(fingerprint);
   });
 
   it("may hold no page", () => {
-    expect(parseFingerprint('{"pages":[]}')).toEqual({ pages: [] });
+    expect(parseFingerprint('{"pages":[],"elements":[]}')).toEqual({
+      pages: [],
+      elements: [],
+    });
   });
 
   it("refuses text that is not JSON, without echoing it", () => {
@@ -26,16 +44,16 @@ describe("a test fingerprint, as a worker attaches it", () => {
     ["not an object", ["/"]],
     ["null", null],
     ["a missing key", {}],
-    ["an unknown key", { pages: [], elements: [] }],
-    ["pages that are not a list", { pages: "/" }],
-    ["a page that is not a string", { pages: [1] }],
-    ["a page that is not a path", { pages: ["about"] }],
-    ["a page with a query string", { pages: ["/a?token=1"] }],
-    ["a page with a fragment", { pages: ["/a#top"] }],
-    ["a page with a space", { pages: ["/a b"] }],
-    ["a page with a line break", { pages: ["/a\nb"] }],
-    ["a page listed twice", { pages: ["/a", "/a"] }],
-    ["pages out of order", { pages: ["/b", "/a"] }],
+    ["an unknown key", { pages: [], elements: [], asserts: [] }],
+    ["pages that are not a list", withPages("/")],
+    ["a page that is not a string", withPages([1])],
+    ["a page that is not a path", withPages(["about"])],
+    ["a page with a query string", withPages(["/a?token=1"])],
+    ["a page with a fragment", withPages(["/a#top"])],
+    ["a page with a space", withPages(["/a b"])],
+    ["a page with a line break", withPages(["/a\nb"])],
+    ["a page listed twice", withPages(["/a", "/a"])],
+    ["pages out of order", withPages(["/b", "/a"])],
   ])("refuses %s", (_what, value) => {
     expect(() => validateFingerprint(value)).toThrow(FingerprintError);
   });
@@ -44,21 +62,121 @@ describe("a test fingerprint, as a worker attaches it", () => {
     // `${baseURL}/${path}` with a base that ends in a slash gives "//about".
     // Refusing it failed the test that visited it.
     const pages = ["//about", "/a//b/", "/caf%C3%A9", "/x/[REDACTED]"];
-    expect(parseFingerprint(serialiseFingerprint({ pages }))).toEqual({
-      pages,
-    });
+    expect(
+      parseFingerprint(serialiseFingerprint({ pages, elements: [] })),
+    ).toEqual({ pages, elements: [] });
   });
 
   it("refuses to write what it would refuse to read", () => {
-    expect(() => serialiseFingerprint({ pages: ["/b", "/a"] })).toThrow(
-      FingerprintError,
-    );
+    expect(() =>
+      serialiseFingerprint({ pages: ["/b", "/a"], elements: [] }),
+    ).toThrow(FingerprintError);
   });
 
   it("returns a copy, so a caller's later change is not written", () => {
     const pages = ["/"];
-    const fingerprint = validateFingerprint({ pages });
+    const fingerprint = validateFingerprint({ pages, elements: [] });
     pages.push("/later");
     expect(fingerprint.pages).toEqual(["/"]);
+  });
+});
+
+describe("the elements in a test fingerprint", () => {
+  it("holds each element's role and name, and nothing else", () => {
+    const elements = [
+      { role: "button", name: "Save" },
+      { role: "checkbox", name: "" },
+      { role: "textbox", name: "Card number [REDACTED]" },
+    ];
+    expect(validateFingerprint(withElements(elements))).toEqual({
+      pages: [],
+      elements,
+    });
+  });
+
+  it.each([
+    ["no elements key", { pages: [] }],
+    ["elements that are not a list", withElements({})],
+    ["an element that is not an object", withElements(["button"])],
+    ["an element that is a list", withElements([["button", "Save"]])],
+    ["an element with no role", withElements([{ name: "Save" }])],
+    ["an element with no name", withElements([{ role: "button" }])],
+    [
+      "an element with a value",
+      withElements([{ role: "textbox", name: "Password", value: "hunter2" }]),
+    ],
+    ["a role that is not a string", withElements([{ role: 1, name: "" }])],
+    ["an empty role", withElements([{ role: "", name: "Save" }])],
+    ["a role of two words", withElements([{ role: "a b", name: "Save" }])],
+    ["a role in capitals", withElements([{ role: "Button", name: "Save" }])],
+    [
+      "a name that is not a string",
+      withElements([{ role: "button", name: 1 }]),
+    ],
+    [
+      "a name with a line break",
+      withElements([{ role: "button", name: "a\nb" }]),
+    ],
+    [
+      "a name with a control character",
+      withElements([{ role: "button", name: "a\u001b[2J" }]),
+    ],
+    [
+      "a name with a doubled space",
+      withElements([{ role: "button", name: "a  b" }]),
+    ],
+    [
+      "a name with a space at its end",
+      withElements([{ role: "button", name: "Save " }]),
+    ],
+    ["an element listed twice", withElements([SAVE, SAVE])],
+    [
+      "elements out of order by role",
+      withElements([
+        { role: "link", name: "A" },
+        { role: "button", name: "B" },
+      ]),
+    ],
+    [
+      "elements out of order by name",
+      withElements([
+        { role: "button", name: "B" },
+        { role: "button", name: "A" },
+      ]),
+    ],
+  ])("refuses %s", (_what, value) => {
+    expect(() => validateFingerprint(value)).toThrow(FingerprintError);
+  });
+
+  it("keeps two elements with one name and two roles", () => {
+    const elements = [
+      { role: "button", name: "Next" },
+      { role: "link", name: "Next" },
+    ];
+    expect(validateFingerprint(withElements(elements)).elements).toEqual(
+      elements,
+    );
+  });
+
+  it("returns copies, so a caller's later change is not written", () => {
+    const element = { role: "button", name: "Save" };
+    const elements = [element];
+    const fingerprint = validateFingerprint(withElements(elements));
+    element.name = "Later";
+    elements.push({ role: "link", name: "Later" });
+    expect(fingerprint.elements).toEqual([SAVE]);
+  });
+
+  it("does not echo a name in what it refuses", () => {
+    const bad = withElements([{ role: "button", name: "s3cret\nname" }]);
+    let message = "";
+    try {
+      validateFingerprint(bad);
+    } catch (error) {
+      expect(error).toBeInstanceOf(FingerprintError);
+      message = error instanceof Error ? error.message : "";
+    }
+    expect(message).toContain("name");
+    expect(message).not.toContain("s3cret");
   });
 });

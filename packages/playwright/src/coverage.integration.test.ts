@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { JevyFingerprints, UsedElement } from "./fingerprint/schema.js";
 
 /**
  * The app map and the coverage view of roadmap step 5, end to end: the real
@@ -41,7 +42,11 @@ const PAGES: Readonly<Record<string, string>> = {
   "/about": "<h1>About</h1>",
   "/pricing": "<h1>Pricing</h1>",
   "/cart": "<h1>Cart</h1>",
-  "/orders/42": "<h1>Order 42</h1>",
+  // A field to fill, a button to click, and a status that is only read.
+  "/orders/42":
+    '<h1>Order 42</h1><label>Note <input name="note"></label>' +
+    `<button type="button" onclick="document.querySelector('output').textContent = 'Saved'">Save note</button>` +
+    "<output></output>",
   "/docs/guides/install": "<h1>Install</h1>",
 };
 
@@ -155,6 +160,15 @@ async function pass(): Promise<Pass> {
   return { tests, coverage, map, fingerprints };
 }
 
+/** The elements in one test's fingerprint, by the test's title. */
+function elementsOf(
+  fingerprints: string,
+  title: string,
+): readonly UsedElement[] | undefined {
+  const { tests } = JSON.parse(fingerprints) as JevyFingerprints;
+  return tests.find((one) => one.test.at(-1) === title)?.elements;
+}
+
 /**
  * The lines under each page's own line, by route. A page's line starts at
  * the margin with its route; what is said about it is indented below. Any
@@ -219,6 +233,7 @@ describe("jevy coverage, after the fixture app's tests", () => {
     // The test went to /orders/42.
     expect(pages.get("/orders/[id]")).toEqual([
       "tests/orders.spec.ts › an order has its own page [chromium]",
+      "tests/orders.spec.ts › an order takes a note [chromium]",
     ]);
     // The test went to /docs/guides/install.
     expect(pages.get("/docs/[...slug]")).toEqual([
@@ -257,7 +272,7 @@ describe("jevy coverage, after the fixture app's tests", () => {
       "uncovered: no test visits this page",
     ]);
     expect(stdout.split("\n")[0]).toBe(
-      "jevy coverage: 4 of 6 pages are visited by a test (the last run recorded 4 tests)",
+      "jevy coverage: 4 of 6 pages are visited by a test (the last run recorded 5 tests)",
     );
   });
 
@@ -273,6 +288,40 @@ describe("jevy coverage, after the fixture app's tests", () => {
     // The two servers had different ports: a page is a path, not an address.
     expect(second?.fingerprints).toBe(first?.fingerprints);
     expect(first?.fingerprints).not.toContain("127.0.0.1");
+  });
+});
+
+describe("the elements in a fingerprint, after the fixture app's tests", () => {
+  it("lists the button a test clicks and the field it fills, by role and name", () => {
+    const fingerprints = passes[0]?.fingerprints ?? "";
+    expect(elementsOf(fingerprints, "an order takes a note")).toEqual([
+      { role: "button", name: "Save note" },
+      { role: "textbox", name: "Note" },
+    ]);
+    // Reached by a click on a link: the link is an element the test used.
+    expect(elementsOf(fingerprints, "about is one click from home")).toEqual([
+      { role: "link", name: "About" },
+    ]);
+  });
+
+  it("leaves out an element a test only looks at", () => {
+    const fingerprints = passes[0]?.fingerprints ?? "";
+    // Each of these tests reads a heading and uses nothing.
+    expect(elementsOf(fingerprints, "shows the heading")).toEqual([]);
+    expect(elementsOf(fingerprints, "an order has its own page")).toEqual([]);
+    // The test that takes a note reads the heading and the status.
+    expect(fingerprints).not.toContain('"heading"');
+    expect(fingerprints).not.toContain('"status"');
+  });
+
+  it("holds nothing a test typed into a field", () => {
+    expect(passes[0]?.fingerprints).not.toContain("Leave it at the door");
+  });
+
+  it("writes the same elements on a second run", () => {
+    const [first, second] = passes;
+    expect(first?.fingerprints).toContain('"elements"');
+    expect(second?.fingerprints).toBe(first?.fingerprints);
   });
 });
 

@@ -24,7 +24,7 @@ import {
   serialiseFingerprints,
 } from "./fingerprint/build.js";
 import { serialiseFingerprint } from "./fingerprint/schema.js";
-import type { JevyFingerprints } from "./fingerprint/schema.js";
+import type { JevyFingerprints, UsedElement } from "./fingerprint/schema.js";
 import { buildReport, serialiseReport } from "./report/build.js";
 import { serialiseReportEntry } from "./report/schema.js";
 import type { JevyReport, ReportAssertion } from "./report/schema.js";
@@ -107,8 +107,9 @@ function attachment(body: string, extra: Partial<Attachment> = {}): Attachment {
 function fingerprint(
   pages: readonly string[],
   extra: Partial<Attachment> = {},
+  elements: readonly UsedElement[] = [],
 ): Attachment {
-  return attachment(serialiseFingerprint({ pages }), {
+  return attachment(serialiseFingerprint({ pages, elements }), {
     name: "jevy-fingerprint",
     ...extra,
   });
@@ -626,7 +627,7 @@ describe("JevyReporter: the test fingerprints", () => {
               project: "chromium",
               test: ["group", "a test"],
             },
-            fingerprint: { pages: ["/", "/about"] },
+            fingerprint: { pages: ["/", "/about"], elements: [] },
           },
         ]),
       ),
@@ -670,6 +671,31 @@ describe("JevyReporter: the test fingerprints", () => {
     ]);
     const { tests } = await readFingerprints();
     expect(tests.map((one) => one.pages)).toEqual([["/", "/about"]]);
+  });
+
+  it("writes the elements each test used, by role and name", async () => {
+    const elements = [
+      { role: "button", name: "Save" },
+      { role: "textbox", name: "Note" },
+    ];
+    await run(new JevyReporter(), dir, [
+      [inRoot("t1"), result(0, [fingerprint(["/"], {}, elements)])],
+    ]);
+    const { tests } = await readFingerprints();
+    expect(tests.map((one) => one.elements)).toEqual([elements]);
+  });
+
+  it("refuses a fingerprint whose element holds a value", async () => {
+    const element = '{"role":"textbox","name":"Password","value":"hunter2"}';
+    await expectNoFingerprints(
+      [
+        attachment(`{"pages":[],"elements":[${element}]}`, {
+          name: "jevy-fingerprint",
+        }),
+      ],
+      "unknown key value",
+    );
+    expect(stderr.join("")).not.toContain("hunter2");
   });
 
   it("keeps the fingerprint of a test that failed", async () => {
@@ -733,7 +759,11 @@ describe("JevyReporter: the test fingerprints", () => {
 
   it("refuses a fingerprint of the wrong shape", async () => {
     await expectNoFingerprints(
-      [attachment('{"pages":["/b","/a"]}', { name: "jevy-fingerprint" })],
+      [
+        attachment('{"pages":["/b","/a"],"elements":[]}', {
+          name: "jevy-fingerprint",
+        }),
+      ],
       "code-unit order",
     );
   });

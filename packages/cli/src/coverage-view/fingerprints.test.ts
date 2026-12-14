@@ -7,6 +7,10 @@ const TEST = {
   project: "chromium",
   test: ["group", "a test"],
   pages: ["/", "/about"],
+  elements: [
+    { role: "button", name: "Save" },
+    { role: "textbox", name: "" },
+  ],
 };
 
 function file(tests: readonly unknown[], extra: object = {}): string {
@@ -15,12 +19,13 @@ function file(tests: readonly unknown[], extra: object = {}): string {
 
 describe("fingerprints.json, as jevy coverage reads it", () => {
   it("gives each test's identity and pages", () => {
+    // The elements each test used come with them.
     expect(parseFingerprints(file([TEST]))).toEqual([TEST]);
   });
 
   it("may list no test, and a test may have no project or page", () => {
     expect(parseFingerprints(file([]))).toEqual([]);
-    const bare = { ...TEST, project: "", pages: [] };
+    const bare = { ...TEST, project: "", pages: [], elements: [] };
     expect(parseFingerprints(file([bare]))).toEqual([bare]);
   });
 
@@ -47,7 +52,7 @@ describe("fingerprints.json, as jevy coverage reads it", () => {
     ["tests that are not a list", file([]).replace("[]", "{}")],
     ["an unknown key", file([], { extra: true })],
     ["a test that is not an object", file(["x"])],
-    ["a test with an unknown key", file([{ ...TEST, elements: [] }])],
+    ["a test with an unknown key", file([{ ...TEST, asserts: [] }])],
     [
       "a test with a missing key",
       file([{ spec: "a", project: "", test: ["t"] }]),
@@ -60,6 +65,52 @@ describe("fingerprints.json, as jevy coverage reads it", () => {
     ["pages that are not a list", file([{ ...TEST, pages: "/" }])],
     ["a page that is not a string", file([{ ...TEST, pages: [1] }])],
     ["a page that is not a path", file([{ ...TEST, pages: ["about"] }])],
+    ["no elements", file([{ ...TEST, elements: undefined }])],
+    ["elements that are not a list", file([{ ...TEST, elements: {} }])],
+    ["an element that is not an object", file([{ ...TEST, elements: ["x"] }])],
+    [
+      "an element with an unknown key",
+      file([
+        { ...TEST, elements: [{ role: "textbox", name: "", value: "x" }] },
+      ]),
+    ],
+    ["an element with no name", file([{ ...TEST, elements: [{ role: "x" }] }])],
+    [
+      "an element whose role is not a string",
+      file([{ ...TEST, elements: [{ role: 1, name: "" }] }]),
+    ],
+    [
+      "an element whose role is empty",
+      file([{ ...TEST, elements: [{ role: "", name: "Save" }] }]),
+    ],
+    [
+      "an element whose role is not one lower-case word",
+      file([{ ...TEST, elements: [{ role: "Not A Role", name: "" }] }]),
+    ],
+    [
+      "an element whose name has a line break",
+      file([{ ...TEST, elements: [{ role: "button", name: "a\nb" }] }]),
+    ],
+    [
+      "an element whose name has a control character",
+      file([{ ...TEST, elements: [{ role: "button", name: "a\u001b[2J" }] }]),
+    ],
+    [
+      "an element whose name has a doubled space",
+      file([{ ...TEST, elements: [{ role: "button", name: "a  b" }] }]),
+    ],
+    [
+      "an element listed twice",
+      file([{ ...TEST, elements: [TEST.elements[0], TEST.elements[0]] }]),
+    ],
+    [
+      "elements out of order",
+      file([{ ...TEST, elements: [TEST.elements[1], TEST.elements[0]] }]),
+    ],
+    [
+      "an element whose name is not a string",
+      file([{ ...TEST, elements: [{ role: "button", name: null }] }]),
+    ],
   ])("refuses %s", (_what, text) => {
     expect(() => parseFingerprints(text)).toThrow(CoverageError);
   });
@@ -80,6 +131,13 @@ describe("fingerprints.json, as jevy coverage reads it", () => {
     expect(message).toContain("unknown key");
     expect(message).not.toContain("\u001b");
     expect(message).not.toContain("\n");
+  });
+
+  it("says which element is wrong", () => {
+    const elements = [{ role: "button", name: "Save" }, { role: "link" }];
+    expect(() => parseFingerprints(file([{ ...TEST, elements }]))).toThrow(
+      /tests\[0\]\.elements\[1\]/,
+    );
   });
 
   it("says which test is wrong", () => {

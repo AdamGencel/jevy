@@ -149,7 +149,7 @@ describe("the pages a test visited", () => {
       `${APP}/a@b.co/c@d.io`,
     ];
     expect(() =>
-      serialiseFingerprint({ pages: pagesOf(urls, APP) }),
+      serialiseFingerprint({ pages: pagesOf(urls, APP), elements: [] }),
     ).not.toThrow();
     expect(pagesOf(urls, APP).length).toBeGreaterThan(10);
   });

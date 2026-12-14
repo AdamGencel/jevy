@@ -63,7 +63,9 @@ export {
 export { CoverageError, CoverageUsageError } from "./coverage-view/errors.js";
 export {
   parseFingerprints,
+  type FingerprintedTest,
   type TestPages,
+  type UsedElement,
 } from "./coverage-view/fingerprints.js";
 export {
   buildCoverage,

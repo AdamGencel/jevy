@@ -50,4 +50,5 @@ export type {
   FingerprintedTest,
   JevyFingerprints,
   TestFingerprint,
+  UsedElement,
 } from "./fingerprint/schema.js";

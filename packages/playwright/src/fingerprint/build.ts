@@ -3,6 +3,7 @@ import {
   FINGERPRINTS_TOOL,
   FINGERPRINTS_VERSION,
   FingerprintError,
+  sortedElements,
   validateFingerprint,
 } from "./schema.js";
 import type {
@@ -42,7 +43,8 @@ export interface FingerprintAttempt {
  * replaces the attempt before it. A test whose last attempt recorded
  * nothing is left out, since nothing is known about what it did. A test
  * that ran several times under one name (`--repeat-each`) is listed once,
- * with every page any of its runs visited.
+ * with every page any of its runs visited and every element any of them
+ * used.
  */
 export function buildFingerprints(
   attempts: readonly FingerprintAttempt[],
@@ -57,10 +59,14 @@ export function buildFingerprints(
   return { v: FINGERPRINTS_VERSION, tool: FINGERPRINTS_TOOL, tests };
 }
 
-/** One entry for two runs of one test: the pages of both, in order. */
+/**
+ * One entry for two runs of one test: the pages and the elements of both,
+ * each once and in order.
+ */
 function merged(a: FingerprintedTest, b: FingerprintedTest): FingerprintedTest {
   const pages = [...new Set([...a.pages, ...b.pages])].sort(compareText);
-  return { ...a, pages };
+  const elements = sortedElements([...a.elements, ...b.elements]);
+  return { ...a, pages, elements };
 }
 
 /** Two-space JSON with a final newline: diffable, and stable byte for byte. */
@@ -104,13 +110,9 @@ function fingerprinted(
     throw new FingerprintError(`${checked}: a test's project must be a string`);
   }
   try {
+    const { pages, elements } = validateFingerprint(attempt.fingerprint);
     return [
-      {
-        spec: checked,
-        project,
-        test: checkedTitles(test),
-        pages: validateFingerprint(attempt.fingerprint).pages,
-      },
+      { spec: checked, project, test: checkedTitles(test), pages, elements },
     ];
   } catch (error) {
     if (!(error instanceof FingerprintError)) throw error;

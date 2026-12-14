@@ -36,7 +36,8 @@ function fingerprints(tests: readonly Visit[]): string {
   return `${JSON.stringify({
     v: 1,
     tool: "jevy-fingerprints",
-    tests: tests.map((one) => ({ project: "chromium", ...one })),
+    // A test of these used no element; the view does not print elements.
+    tests: tests.map((one) => ({ project: "chromium", ...one, elements: [] })),
   })}\n`;
 }
 
