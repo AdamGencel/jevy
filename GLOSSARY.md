@@ -152,6 +152,10 @@ A path of the app that answers a request with data instead of a page. In the Nex
 What one test did in a real run: the pages it visited, the elements it used, what it asserted, the endpoints it called and the client code it ran.
 _Avoid_: fingerprint alone
 
+**Used element**:
+An element a test acted on through a locator: clicked, filled, checked, chosen from or pressed a key on. An action on something inside a control, such as the text in a button, uses the control. A test fingerprint lists a used element by its role and its accessible name, never by its value. A row or a cell of a table is listed with no name, because its name is the table's data.
+_Avoid_: used element for one the test only read or asserted on
+
 **Coverage view**:
 The app map joined with the test fingerprints: which parts of the app are covered, by which tests, and which are not.
 _Avoid_: coverage alone, where code coverage could be meant

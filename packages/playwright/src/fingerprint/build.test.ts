@@ -10,7 +10,7 @@ function attempt(
     testId: "t1",
     retry: 0,
     test: { spec: "tests/a.spec.ts", project: "chromium", test: ["a test"] },
-    fingerprint: { pages: ["/"] },
+    fingerprint: { pages: ["/"], elements: [] },
     ...overrides,
   };
 }
@@ -35,6 +35,7 @@ describe("fingerprints.json", () => {
           project: "chromium",
           test: ["a test"],
           pages: ["/"],
+          elements: [],
         },
       ],
     });
@@ -67,7 +68,8 @@ describe("fingerprints.json", () => {
         "      ],",
         '      "pages": [',
         '        "/"',
-        "      ]",
+        "      ],",
+        '      "elements": []',
         "    }",
         "  ]",
         "}",
@@ -103,8 +105,11 @@ describe("fingerprints.json", () => {
 
   it("keeps only a test's last attempt", () => {
     const report = buildFingerprints([
-      attempt({ retry: 1, fingerprint: { pages: ["/", "/about"] } }),
-      attempt({ retry: 0, fingerprint: { pages: ["/"] } }),
+      attempt({
+        retry: 1,
+        fingerprint: { pages: ["/", "/about"], elements: [] },
+      }),
+      attempt({ retry: 0, fingerprint: { pages: ["/"], elements: [] } }),
     ]);
     expect(report.tests.map((one) => one.pages)).toEqual([["/", "/about"]]);
   });
@@ -120,7 +125,9 @@ describe("fingerprints.json", () => {
   });
 
   it("keeps a test that visited no page", () => {
-    const report = buildFingerprints([attempt({ fingerprint: { pages: [] } })]);
+    const report = buildFingerprints([
+      attempt({ fingerprint: { pages: [], elements: [] } }),
+    ]);
     expect(report.tests.map((one) => one.pages)).toEqual([[]]);
   });
 
@@ -175,8 +182,14 @@ describe("fingerprints.json", () => {
   it("lists once a test that ran several times, with every page it visited", () => {
     // --repeat-each gives each repeat its own id and the same identity.
     const report = buildFingerprints([
-      attempt({ testId: "r0", fingerprint: { pages: ["/", "/b"] } }),
-      attempt({ testId: "r1", fingerprint: { pages: ["/a", "/b"] } }),
+      attempt({
+        testId: "r0",
+        fingerprint: { pages: ["/", "/b"], elements: [] },
+      }),
+      attempt({
+        testId: "r1",
+        fingerprint: { pages: ["/a", "/b"], elements: [] },
+      }),
       attempt({ testId: "r2", fingerprint: undefined }),
     ]);
     expect(report.tests).toEqual([
@@ -185,13 +198,90 @@ describe("fingerprints.json", () => {
         project: "chromium",
         test: ["a test"],
         pages: ["/", "/a", "/b"],
+        elements: [],
       },
     ]);
   });
 
   it("refuses a fingerprint a worker could not have attached", () => {
     expect(() =>
-      buildFingerprints([attempt({ fingerprint: { pages: ["/b", "/a"] } })]),
+      buildFingerprints([
+        attempt({ fingerprint: { pages: ["/b", "/a"], elements: [] } }),
+      ]),
+    ).toThrow(FingerprintError);
+  });
+});
+
+describe("fingerprints.json: the elements a test used", () => {
+  const SAVE = { role: "button", name: "Save" };
+  const NOTE = { role: "textbox", name: "Note" };
+  const NEXT = { role: "link", name: "Next" };
+
+  it("holds each test's elements after its pages, each as a role and a name", () => {
+    const text = serialiseFingerprints(
+      buildFingerprints([
+        attempt({ fingerprint: { pages: ["/"], elements: [SAVE, NOTE] } }),
+      ]),
+    );
+    expect(text).toContain(
+      [
+        '      "pages": [',
+        '        "/"',
+        "      ],",
+        '      "elements": [',
+        "        {",
+        '          "role": "button",',
+        '          "name": "Save"',
+        "        },",
+        "        {",
+        '          "role": "textbox",',
+        '          "name": "Note"',
+        "        }",
+        "      ]",
+        "    }",
+      ].join("\n"),
+    );
+  });
+
+  it("writes an element's keys in a fixed order", () => {
+    const backwards = { name: "Save", role: "button" };
+    const [one] = buildFingerprints([
+      attempt({ fingerprint: { pages: [], elements: [backwards] } }),
+    ]).tests;
+    expect(JSON.stringify(one?.elements)).toBe(
+      '[{"role":"button","name":"Save"}]',
+    );
+  });
+
+  it("keeps the elements of a test's last attempt only", () => {
+    const report = buildFingerprints([
+      attempt({ retry: 0, fingerprint: { pages: [], elements: [SAVE] } }),
+      attempt({ retry: 1, fingerprint: { pages: [], elements: [NEXT] } }),
+    ]);
+    expect(report.tests.map((one) => one.elements)).toEqual([[NEXT]]);
+  });
+
+  it("lists once a test that ran several times, with every element any run used", () => {
+    const report = buildFingerprints([
+      attempt({
+        testId: "r0",
+        fingerprint: { pages: [], elements: [SAVE, NOTE] },
+      }),
+      attempt({
+        testId: "r1",
+        fingerprint: { pages: [], elements: [SAVE, NEXT] },
+      }),
+    ]);
+    expect(report.tests.map((one) => one.elements)).toEqual([
+      [SAVE, NEXT, NOTE],
+    ]);
+  });
+
+  it("refuses elements a worker could not have attached", () => {
+    expect(() =>
+      buildFingerprints([
+        attempt({ fingerprint: { pages: [], elements: [NOTE, SAVE] } }),
+      ]),
     ).toThrow(FingerprintError);
   });
 });

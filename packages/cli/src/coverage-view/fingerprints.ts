@@ -9,6 +9,13 @@ import { CoverageError } from "./errors.js";
  * reporter stops the command instead of being half-read.
  */
 
+/** An element a test used: its ARIA role and its accessible name. */
+export interface UsedElement {
+  readonly role: string;
+  /** "" for an element with no name. */
+  readonly name: string;
+}
+
 /** One test and the pages it visited. */
 export interface TestPages {
   /** The test file relative to the Jevy root, with forward slashes. */
@@ -21,15 +28,22 @@ export interface TestPages {
   readonly pages: readonly string[];
 }
 
+/** One test of the file: its pages, and the elements it used. */
+export interface FingerprintedTest extends TestPages {
+  /** The view does not print them yet; they are read so the file is checked whole. */
+  readonly elements: readonly UsedElement[];
+}
+
 const VERSION = 1;
 const TOOL = "jevy-fingerprints";
 const FILE_KEYS = ["v", "tool", "tests"];
-const TEST_KEYS = ["spec", "project", "test", "pages"];
+const TEST_KEYS = ["spec", "project", "test", "pages", "elements"];
+const ELEMENT_KEYS = ["role", "name"];
 
 type Fields = Readonly<Record<string, unknown>>;
 
 /** Parse the file's text. Throws `CoverageError` on anything but v1. */
-export function parseFingerprints(text: string): readonly TestPages[] {
+export function parseFingerprints(text: string): readonly FingerprintedTest[] {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -53,7 +67,7 @@ export function parseFingerprints(text: string): readonly TestPages[] {
   );
 }
 
-function testPages(value: unknown, where: string): TestPages {
+function testPages(value: unknown, where: string): FingerprintedTest {
   const fields = exactObject(value, TEST_KEYS, where);
   const { spec, project } = fields;
   if (typeof spec !== "string" || spec === "") {
@@ -67,7 +81,53 @@ function testPages(value: unknown, where: string): TestPages {
     project,
     test: titles(fields["test"], `${where}.test`),
     pages: pages(fields["pages"], `${where}.pages`),
+    elements: elements(fields["elements"], `${where}.elements`),
   };
+}
+
+/**
+ * The writer's rules, written again: a role is one lower-case word, a name
+ * is on one line with single spaces and no control character, and the
+ * elements are listed once each, by role and then by name. A file that
+ * breaks one was not written by the reporter.
+ */
+const ROLE = /^[a-z][a-z0-9-]*$/;
+const NAME = /^(?:[^\s\p{Cc}]+(?: [^\s\p{Cc}]+)*)?$/u;
+
+function elements(value: unknown, where: string): readonly UsedElement[] {
+  if (!Array.isArray(value)) fail(`${where} must be an array`);
+  const list = (value as readonly unknown[]).map((one, index) =>
+    element(one, `${where}[${String(index)}]`),
+  );
+  list.forEach((one, index) => {
+    const previous = list[index - 1];
+    if (previous !== undefined && !isBefore(previous, one)) {
+      fail(
+        `${where} must list each element once, by role and then by name, in code-unit order`,
+      );
+    }
+  });
+  return list;
+}
+
+function isBefore(a: UsedElement, b: UsedElement): boolean {
+  return a.role < b.role || (a.role === b.role && a.name < b.name);
+}
+
+function element(value: unknown, where: string): UsedElement {
+  const { role, name } = exactObject(value, ELEMENT_KEYS, where);
+  if (typeof role !== "string" || !ROLE.test(role)) {
+    fail(
+      `${where}.role must be one word of lower-case letters, digits and hyphens`,
+    );
+  }
+  // A name may be empty: not every element has one.
+  if (typeof name !== "string" || !NAME.test(name)) {
+    fail(
+      `${where}.name must be text on one line, with single spaces and no control character`,
+    );
+  }
+  return { role, name };
 }
 
 function titles(value: unknown, where: string): readonly string[] {

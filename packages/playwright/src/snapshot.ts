@@ -55,12 +55,48 @@ const MAX_ATTEMPTS = 3;
 export async function snapshotAccessibility(
   target: Page | Locator,
 ): Promise<AccessibilityNode> {
+  return snapshot(target);
+}
+
+/**
+ * {@link snapshotAccessibility} of one element, for the test fingerprint,
+ * which wants the element's own role and name and reads it before every
+ * action of a test. Two things differ:
+ *
+ * - **Each wait for the element ends after `timeout` milliseconds.**
+ *   Playwright waits for a locator's element before it reads it, and that
+ *   wait must not hold up the action the test called.
+ * - **Only the element and its children are printed** (`depth: 1`), not
+ *   its whole subtree: a key pressed on `<body>` would otherwise print the
+ *   page. Playwright older than the option prints the subtree, which gives
+ *   the same root.
+ */
+export async function snapshotWithin(
+  target: Locator,
+  timeout: number,
+): Promise<AccessibilityNode> {
+  return snapshot(target, { timeout }, { timeout, depth: 1 });
+}
+
+/** Options of `locator.evaluate`, and those of `locator.ariaSnapshot`. */
+interface WaitOptions {
+  readonly timeout?: number;
+}
+interface AriaOptions extends WaitOptions {
+  readonly depth?: number;
+}
+
+async function snapshot(
+  target: Page | Locator,
+  wait: WaitOptions = {},
+  aria: AriaOptions = {},
+): Promise<AccessibilityNode> {
   const scope = isPage(target) ? target.locator("body") : target;
   const documentScope = isPage(target) ? target.locator(":root") : target;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-    const before = await readSecretValues(documentScope);
-    const yaml = await scope.ariaSnapshot();
-    const after = await readSecretValues(documentScope);
+    const before = await readSecretValues(documentScope, wait);
+    const yaml = await scope.ariaSnapshot(aria);
+    const after = await readSecretValues(documentScope, wait);
     if (sameValues(before, after)) {
       return scrubSecrets(parseRawAriaSnapshot(yaml), after);
     }
@@ -75,10 +111,14 @@ function isPage(target: Page | Locator): target is Page {
   return "mainFrame" in target;
 }
 
-async function readSecretValues(scope: Locator): Promise<readonly string[]> {
+async function readSecretValues(
+  scope: Locator,
+  options: WaitOptions,
+): Promise<readonly string[]> {
   const reading: unknown = await scope.evaluate(
     readFields,
     PASSWORD_FIELDS_KEY,
+    options,
   );
   return secretValues(parsePageReading(reading));
 }
