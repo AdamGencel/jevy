@@ -63,6 +63,30 @@ describe("jevy", () => {
     expect(result.stderr).toContain("/nowhere/project");
   });
 
+  it("routes map to its command", async () => {
+    const help = await run(["map", "--help"], "0.0.1");
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("Usage: jevy map");
+    const bad = await run(["map", "--nope"], "0.0.1");
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain("jevy map: unknown option '--nope'");
+  });
+
+  it("gives map the directory it is handed", async () => {
+    const result = await run(["map"], "0.0.1", {
+      map: { cwd: "/nowhere/project" },
+    });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("no app directory");
+    expect(result.stderr).toContain("/nowhere/project");
+  });
+
+  it("names map in its help", async () => {
+    const { stdout } = await run([], "0.0.1");
+    expect(stdout).toContain("  map ");
+    expect(stdout).toContain("jevy map --help");
+  });
+
   it("routes hook to its command", async () => {
     const help = await run(["hook", "--help"], "0.0.1");
     expect(help.code).toBe(0);

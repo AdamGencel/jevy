@@ -139,7 +139,14 @@ A person's sign-off that Jevy honours: on a decision record today; on a plan lin
 ### Planned
 
 **App map**:
-The routes, pages and API endpoints of an app, read from its code.
+The pages and API endpoints of an app, each with its route, read from its code.
+
+**Route**:
+The path a page or an API endpoint is served at, written as its folders: `/orders/[id]`. One route can serve many addresses.
+_Avoid_: route for a `route.*` file, which is an API endpoint
+
+**API endpoint**:
+A path of the app that answers a request with data instead of a page. In the Next.js App Router, a `route.*` file.
 
 **Test fingerprint**:
 What one test did in a real run: the pages it visited, the elements it used, what it asserted, the endpoints it called and the client code it ran.

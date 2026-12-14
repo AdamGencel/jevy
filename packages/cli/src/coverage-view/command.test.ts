@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -73,6 +80,8 @@ describe("jevy coverage", () => {
     await file("app/b/page.tsx");
     await file("app/a/page.tsx");
     await file("app/[id]/page.tsx");
+    await file("app/@slot/page.tsx");
+    await file("app/api/[id]/route.ts");
     await file(
       "jevy-report/fingerprints.json",
       fingerprints([
@@ -163,13 +172,72 @@ describe("jevy coverage", () => {
     expect(stdout).toContain("\n  app/settings\n");
   });
 
-  it("names the pages whose route it does not read yet", async () => {
+  it("does not count a visit a parallel route's page answers for a dynamic page", async () => {
+    await file("app/dashboard/[id]/page.tsx");
+    await file("app/dashboard/@team/settings/page.tsx");
+    await file(
+      "jevy-report/fingerprints.json",
+      fingerprints([
+        { spec: "a.spec.ts", test: ["x"], pages: ["/dashboard/settings"] },
+      ]),
+    );
+    expect((await run()).stdout).toBe(
+      [
+        "jevy coverage: 0 of 1 page is visited by a test (the last run recorded 1 test)",
+        "",
+        "/dashboard/[id]  (app/dashboard/[id]/page.tsx)",
+        "  uncovered: no test visits this page",
+        "",
+        "Not mapped: 1 file",
+        "  app/dashboard/@team/settings/page.tsx  (under a parallel route, @team)",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("names the files whose route it cannot read", async () => {
     await file("app/page.tsx");
-    await file("app/orders/[id]/page.tsx");
+    await file("app/@modal/login/page.tsx");
     await file("jevy-report/fingerprints.json", fingerprints([]));
     const { stdout } = await run();
-    expect(stdout).toContain("Not mapped yet: 1 page under");
-    expect(stdout).toContain("  app/orders/[id]/page.tsx\n");
+    expect(stdout).toContain("Not mapped: 1 file\n");
+    expect(stdout).toContain(
+      "  app/@modal/login/page.tsx  (under a parallel route, @modal)\n",
+    );
+  });
+
+  it("puts a visited address under the dynamic route that serves it", async () => {
+    await file("app/orders/[id]/page.tsx");
+    await file("app/orders/new/page.tsx");
+    await file("app/(shop)/cart/page.tsx");
+    await file("app/api/orders/route.ts");
+    await file(
+      "jevy-report/fingerprints.json",
+      fingerprints([
+        { spec: "tests/a.spec.ts", test: ["order"], pages: ["/orders/42"] },
+        { spec: "tests/a.spec.ts", test: ["cart"], pages: ["/cart"] },
+      ]),
+    );
+    expect(await run()).toEqual({
+      code: 0,
+      stdout: [
+        "jevy coverage: 2 of 3 pages are visited by a test (the last run recorded 2 tests)",
+        "",
+        "/cart  (app/(shop)/cart/page.tsx)",
+        "  tests/a.spec.ts › cart [chromium]",
+        "",
+        "/orders/[id]  (app/orders/[id]/page.tsx)",
+        "  tests/a.spec.ts › order [chromium]",
+        "",
+        "/orders/new  (app/orders/new/page.tsx)",
+        "  uncovered: no test visits this page",
+        "",
+        "API endpoints: 1, and the tests that call it are not recorded yet",
+        "  /api/orders  (app/api/orders/route.ts)",
+        "",
+      ].join("\n"),
+      stderr: "",
+    });
   });
 
   it("prints its usage for --help", async () => {
@@ -207,6 +275,19 @@ describe("jevy coverage, when it cannot show the view", () => {
     await file("jevy-report/fingerprints.json", fingerprints([]));
     await expectFailure(["--app", "app.txt"], "is not a directory");
     await expectFailure(["--app", "nowhere"], "is not a directory");
+  });
+
+  it("says which folder of the app it could not read", async () => {
+    await file("app/secret/page.tsx");
+    await file("jevy-report/fingerprints.json", fingerprints([]));
+    await chmod(join(dir, "app", "secret"), 0o000);
+    try {
+      const stderr = await expectFailure([], "cannot read the folder secret");
+      expect(stderr).not.toContain("unexpected error");
+      expect(stderr).not.toContain(dir);
+    } finally {
+      await chmod(join(dir, "app", "secret"), 0o700);
+    }
   });
 
   it("says to run the tests first when there are no fingerprints", async () => {

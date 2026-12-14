@@ -10,12 +10,13 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
- * The tracer of roadmap step 5, end to end: the real Playwright runner, as a
- * child process, on `fixtures/next-app`, with real Chromium, Jevy's `test`
- * and reporter; then the built `jevy coverage` on what the run wrote. The
- * app is a file tree in the Next.js App Router layout whose pages a server
- * here serves from `127.0.0.1`. No Next.js, no other network, no model.
- * Build before testing.
+ * The app map and the coverage view of roadmap step 5, end to end: the real
+ * Playwright runner, as a child process, on `fixtures/next-app`, with real
+ * Chromium, Jevy's `test` and reporter; then the built `jevy coverage` on
+ * what the run wrote, and the built `jevy map` on the app. The app is a file
+ * tree in the Next.js App Router layout whose pages a server here serves
+ * from `127.0.0.1`. No Next.js, no other network, no model. Build before
+ * testing.
  *
  * The whole thing runs twice, each time in a new directory and against a
  * server on another port, so that "two runs print the same bytes" is checked
@@ -29,13 +30,38 @@ const JEVY = join(PACKAGE, "..", "cli", "dist", "bin.js");
 
 const RUN_TIMEOUT = 120_000;
 
-/** What the app serves, by path. `/pricing` exists and no test visits it. */
+/**
+ * What the app serves, by path. `/pricing` and `/cart` exist and no test
+ * visits them. `/orders/42` and `/docs/guides/install` have no page file of
+ * their own: a dynamic segment and a catch-all segment serve them.
+ */
 const PAGES: Readonly<Record<string, string>> = {
   // The link carries a query string and a fragment: neither is part of a page.
   "/": '<h1>Home</h1><a href="/about?from=home#team">About</a>',
   "/about": "<h1>About</h1>",
   "/pricing": "<h1>Pricing</h1>",
+  "/cart": "<h1>Cart</h1>",
+  "/orders/42": "<h1>Order 42</h1>",
+  "/docs/guides/install": "<h1>Install</h1>",
 };
+
+/** What `jevy map` prints for the fixture app, byte for byte. */
+const MAP = `jevy map: 6 pages and 1 API endpoint
+
+Pages
+  /  (app/page.tsx)
+  /about  (app/about/page.tsx)
+  /cart  (app/(shop)/cart/page.tsx)
+  /docs/[...slug]  (app/docs/[...slug]/page.tsx)
+  /orders/[id]  (app/orders/[id]/page.tsx)
+  /pricing  (app/pricing/page.tsx)
+
+API endpoints
+  /api/orders/[id]  (app/api/orders/[id]/route.ts)
+
+Not mapped: 1 file
+  app/@modal/login/page.tsx  (under a parallel route, @modal)
+`;
 
 interface Run {
   readonly code: number;
@@ -44,10 +70,11 @@ interface Run {
   readonly output: string;
 }
 
-/** One pass: the fixture's tests, then `jevy coverage`. */
+/** One pass: the fixture's tests, then `jevy coverage` and `jevy map`. */
 interface Pass {
   readonly tests: Run;
   readonly coverage: Run;
+  readonly map: Run;
   /** The bytes of `fingerprints.json`. */
   readonly fingerprints: string;
 }
@@ -123,13 +150,15 @@ async function pass(): Promise<Pass> {
     PROJECT,
     {},
   );
+  const map = await exec(process.execPath, [JEVY, "map"], PROJECT, {});
   const fingerprints = await readFile(file, "utf8").catch(() => "");
-  return { tests, coverage, fingerprints };
+  return { tests, coverage, map, fingerprints };
 }
 
 /**
  * The lines under each page's own line, by route. A page's line starts at
- * the margin with its route; what is said about it is indented below.
+ * the margin with its route; what is said about it is indented below. Any
+ * other line at the margin starts a part of the view that is not a page.
  */
 function byRoute(stdout: string): ReadonlyMap<string, readonly string[]> {
   const pages = new Map<string, string[]>();
@@ -140,6 +169,8 @@ function byRoute(stdout: string): ReadonlyMap<string, readonly string[]> {
       pages.set(line.split(" ")[0] ?? "", current);
     } else if (line.startsWith("  ")) {
       current?.push(line.trim());
+    } else if (line !== "") {
+      current = undefined;
     }
   }
   return pages;
@@ -170,10 +201,39 @@ describe("jevy coverage, after the fixture app's tests", () => {
     }
   });
 
-  it("lists every static page of the app, and nothing else", () => {
+  it("lists every page of the app, and nothing else", () => {
     const pages = byRoute(passes[0]?.coverage.stdout ?? "");
-    // app/layout.tsx is not a page.
-    expect([...pages.keys()]).toEqual(["/", "/about", "/pricing"]);
+    // app/layout.tsx is not a page, and the route group (shop) is in no route.
+    expect([...pages.keys()]).toEqual([
+      "/",
+      "/about",
+      "/cart",
+      "/docs/[...slug]",
+      "/orders/[id]",
+      "/pricing",
+    ]);
+  });
+
+  it("puts a visited address under the dynamic route that serves it", () => {
+    const pages = byRoute(passes[0]?.coverage.stdout ?? "");
+    // The test went to /orders/42.
+    expect(pages.get("/orders/[id]")).toEqual([
+      "tests/orders.spec.ts › an order has its own page [chromium]",
+    ]);
+    // The test went to /docs/guides/install.
+    expect(pages.get("/docs/[...slug]")).toEqual([
+      "tests/docs.spec.ts › a guide is a page under docs [chromium]",
+    ]);
+  });
+
+  it("lists the API endpoint, and names the file whose route it cannot read", () => {
+    const stdout = passes[0]?.coverage.stdout ?? "";
+    expect(stdout).toContain(
+      "\n  /api/orders/[id]  (app/api/orders/[id]/route.ts)\n",
+    );
+    expect(stdout).toContain(
+      "\n  app/@modal/login/page.tsx  (under a parallel route, @modal)\n",
+    );
   });
 
   it("lists both tests under a page two tests visit", () => {
@@ -193,8 +253,11 @@ describe("jevy coverage, after the fixture app's tests", () => {
     expect(byRoute(stdout).get("/pricing")).toEqual([
       "uncovered: no test visits this page",
     ]);
+    expect(byRoute(stdout).get("/cart")).toEqual([
+      "uncovered: no test visits this page",
+    ]);
     expect(stdout.split("\n")[0]).toBe(
-      "jevy coverage: 2 of 3 pages are visited by a test (the last run recorded 2 tests)",
+      "jevy coverage: 4 of 6 pages are visited by a test (the last run recorded 4 tests)",
     );
   });
 
@@ -210,5 +273,17 @@ describe("jevy coverage, after the fixture app's tests", () => {
     // The two servers had different ports: a page is a path, not an address.
     expect(second?.fingerprints).toBe(first?.fingerprints);
     expect(first?.fingerprints).not.toContain("127.0.0.1");
+  });
+});
+
+describe("jevy map, on the fixture app", () => {
+  it("lists every route and API endpoint, and exits 0", () => {
+    const map = passes[0]?.map;
+    expect(map?.code, map?.output).toBe(0);
+    expect(map?.stdout).toBe(MAP);
+  });
+
+  it("prints the same bytes on a second run", () => {
+    expect(passes[1]?.map.stdout).toBe(MAP);
   });
 });
