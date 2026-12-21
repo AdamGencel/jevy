@@ -6,16 +6,18 @@ import { printable } from "../guard/report.js";
 import { MapError } from "../map/errors.js";
 import { findAppDir, readAppMap } from "../map/read.js";
 import { CoverageError, CoverageUsageError } from "./errors.js";
-import { parseFingerprints, type TestPages } from "./fingerprints.js";
+import { parseFingerprints, type TestCalls } from "./fingerprints.js";
 import { buildCoverage, formatCoverage } from "./view.js";
 
 /** Argument parsing, file reading and exit codes for `jevy coverage`. */
 
 export const COVERAGE_USAGE = `Usage: jevy coverage [--app <dir>] [--fingerprints <file>] [--cwd <dir>]
 
-Lists each page of the app with the tests that visit it, and the pages no
-test visits. Nothing from the app is run: its pages are read from file paths.
-\`jevy map\` prints the map alone, with no test run needed.
+Lists each page of the app with the tests that visit it, and each API
+endpoint with the tests whose pages call it. A page no test visits and an
+endpoint no test calls are listed as uncovered. Nothing from the app is run:
+its pages and endpoints are read from file paths. \`jevy map\` prints the map
+alone, with no test run needed.
 
   --app <dir>            The Next.js App Router directory. Default: app, else
                          src/app.
@@ -27,8 +29,11 @@ test visits. Nothing from the app is run: its pages are read from file paths.
 Run the Playwright tests first: the fingerprints are what they recorded. A
 page is a file named page.js, .jsx, .ts or .tsx, and its route is its folders.
 A visited address goes under the route that serves it: /orders/42 under
-/orders/[id]. API endpoints (route.*) are listed without tests, since the
-endpoints a test calls are not recorded yet. A file under a parallel route
+/orders/[id]. An API endpoint is a file named route.js, .jsx, .ts or .tsx. A
+test calls it when one of its pages asks the app for an address the endpoint
+serves, by fetch, XMLHttpRequest, a form or a link; the line of the test
+starts with the methods it used. A request the test sends itself, with
+Playwright's request fixture, is not recorded. A file under a parallel route
 (@modal) or an intercepting route ((..)photo) is listed as not mapped.
 
 Exit codes: 0 the view was printed, with uncovered pages or without; 2 usage
@@ -80,7 +85,7 @@ export function parseCoverageArgs(
 async function readFingerprints(
   cwd: string,
   file: string | undefined,
-): Promise<readonly TestPages[]> {
+): Promise<readonly TestCalls[]> {
   const path = resolve(cwd, file ?? DEFAULT_FINGERPRINTS);
   const stats = await stat(path).catch(() => undefined);
   if (stats === undefined) {

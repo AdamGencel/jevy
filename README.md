@@ -219,12 +219,12 @@ The first three reasons are replay misses and appear only in `replay` mode; in a
 
 ### `jevy coverage`
 
-Lists each page of your app with the tests that visit it, and the pages no test visits. No model is involved, and nothing in the app is run.
+Lists each page of your app with the tests that visit it, and each API endpoint with the tests whose pages call it. A page no test visits and an endpoint no test calls are listed as uncovered. No model is involved, and nothing in the app is run.
 
     npx playwright test    # with Jevy's reporter; writes jevy-report/fingerprints.json
     jevy coverage
 
-    jevy coverage: 4 of 6 pages are visited by a test (the last run recorded 4 tests)
+    jevy coverage: 5 of 7 pages are visited by a test (the last run recorded 5 tests)
 
     /  (app/page.tsx)
       tests/about.spec.ts › about is one click from home [chromium]
@@ -239,14 +239,20 @@ Lists each page of your app with the tests that visit it, and the pages no test 
     /docs/[...slug]  (app/docs/[...slug]/page.tsx)
       tests/docs.spec.ts › a guide is a page under docs [chromium]
 
+    /orders  (app/orders/page.tsx)
+      tests/orders.spec.ts › the orders list comes from the API [chromium]
+
     /orders/[id]  (app/orders/[id]/page.tsx)
       tests/orders.spec.ts › an order has its own page [chromium]
 
     /pricing  (app/pricing/page.tsx)
       uncovered: no test visits this page
 
-    API endpoints: 1, and the tests that call it are not recorded yet
+    API endpoints: 1 of 2 are called by a test
+      /api/orders  (app/api/orders/route.ts)
+        GET  tests/orders.spec.ts › the orders list comes from the API [chromium]
       /api/orders/[id]  (app/api/orders/[id]/route.ts)
+        uncovered: no test calls this endpoint
 
     Not mapped: 1 file
       app/@modal/login/page.tsx  (under a parallel route, @modal)
@@ -254,20 +260,29 @@ Lists each page of your app with the tests that visit it, and the pages no test 
 It joins two things.
 
 - **The app map** is what [`jevy map`](#jevy-map) prints: the pages and API endpoints of a Next.js App Router directory (`app`, else `src/app`, or `--app <dir>`), read from file paths. Nothing is stored: the map is rebuilt on each run.
-- **The test fingerprints** are recorded as the tests run. Every test declared with Jevy's `test` notes the pages it visits: each navigation of a page's main frame, whether from a `goto`, a click, a redirect or a client-side route change, in the test and in its `beforeEach` and `afterEach` hooks. A page opened in `beforeAll` and shared by several tests counts for each of them, from where it is when the test begins. The reporter writes them to `fingerprints.json` beside `report.json` (`--fingerprints <file>` reads another path). A page is recorded as its path, with no host, query string or fragment, so the file is the same on a laptop and in CI. The path passes through the built-in redaction rules, percent-encoded or not: a part that matches one (an email address, a key, a phone number) is written as `[REDACTED]`. An identifier no rule knows, such as a UUID or a session id, is written as it is. A test also notes the elements it uses: each element it clicks, fills, checks, chooses from or presses a key on through a locator, by its role and its accessible name, such as `button` and `Save note`. An element the test only looks at is not noted. A click on something inside a button or a link counts for the button or the link. Jevy notes the element's name, never its value. A name passes through the same redaction rules, and what a password field holds is blanked in it as in a snapshot. A row or a cell of a table is noted with no name, because its name is the table's data. Any other name is written as the page shows it, such as a person's name in a link. Like `report.json`, the file is run output and is not meant to be committed.
+- **The test fingerprints** are recorded as the tests run. Every test declared with Jevy's `test` notes the pages it visits: each navigation of a page's main frame, whether from a `goto`, a click, a redirect or a client-side route change, in the test and in its `beforeEach` and `afterEach` hooks. A page opened in `beforeAll` and shared by several tests counts for each of them, from where it is when the test begins. The reporter writes them to `fingerprints.json` beside `report.json` (`--fingerprints <file>` reads another path). A page is recorded as its path, with no host, query string or fragment, so the file is the same on a laptop and in CI. The path passes through the built-in redaction rules, percent-encoded or not: a part that matches one (an email address, a key, a phone number) is written as `[REDACTED]`. An identifier no rule knows, such as a UUID or a session id, is written as it is. A test also notes the elements it uses: each element it clicks, fills, checks, chooses from or presses a key on through a locator, by its role and its accessible name, such as `button` and `Save note`. An element the test only looks at is not noted. A click on something inside a button or a link counts for the button or the link. Jevy notes the element's name, never its value. A name passes through the same redaction rules, and what a password field holds is blanked in it as in a snapshot. A row or a cell of a table is noted with no name, because its name is the table's data. Any other name is written as the page shows it, such as a person's name in a link. A test also notes the endpoints its pages call: each request a page makes to the app with `fetch`, `XMLHttpRequest`, `EventSource` or `sendBeacon`, and each request for a document, which a form or a link can send to an endpoint. Each is written as its method and its path, such as `GET` and `/api/orders`. The query string and the fragment are left out whole, so a token in one never reaches the file, and no header or body is read. The path passes through the same redaction rules as a page's. The files a page is made of, such as scripts, style sheets and images, are not noted. Like `report.json`, the file is run output and is not meant to be committed.
 
 A visited address goes under the one route that serves it. The orders test above went to `/orders/42`, which `/orders/[id]` serves. When several routes fit, the view picks the one Next.js would: a static segment before a dynamic one, a dynamic one before a catch-all, a catch-all before an optional catch-all. So a visit to `/orders/new` counts for `app/orders/new/page.tsx` when that file exists, and not for `/orders/[id]`. An address that an API endpoint answers, or a page in a parallel route, is never counted for a dynamic page beside it.
 
-The output is sorted and holds no timestamps or machine paths, so two runs over the same tests print the same bytes. The first line says how many tests the last run recorded: after a run of one file, the pages only the other files visit read as uncovered, and that count is how you can tell. The command exits `0` whenever it prints the view, uncovered pages or not: it reports and does not gate. It exits `2` on a usage error, or when it finds no app directory or no fingerprints file. A missing fingerprints file is never read as "no test visits anything".
+A called path goes under the API endpoint that serves it, by the same choice: a `DELETE` of `/api/orders/42` counts for `/api/orders/[id]`. The line of each test starts with the methods the test's pages used, such as `GET, POST`. Jevy does not open your route files, so it cannot say which methods an endpoint answers; the methods show which ones a test tried.
+
+The output is sorted and holds no timestamps or machine paths, so two runs over the same tests print the same bytes. The first line says how many tests the last run recorded: after a run of one file, the pages only the other files visit read as uncovered, and that count is how you can tell. The command exits `0` whenever it prints the view, uncovered pages and endpoints or not: it reports and does not gate. It exits `2` on a usage error, or when it finds no app directory or no fingerprints file. A missing fingerprints file is never read as "no test visits anything".
 
 Known limits. Step 5 is not finished.
 
-- API endpoints are listed without tests. Which tests call an endpoint is planned.
+- A call is a request one of the test's pages makes. A request the test sends itself, with Playwright's `request` fixture or `page.request`, is not recorded, so an endpoint that only such a test reaches reads as uncovered.
+- A call the test answers itself, with `page.route` and `fulfill`, is recorded like any other. Your app never saw it, so an endpoint that only a mock answered can read as covered.
+- Every page the browser loads from your app is listed among the test's endpoints in `fingerprints.json`, as a `GET` of its path, because an endpoint can answer a navigation too. `jevy coverage` puts such a request under an endpoint only when an endpoint serves its path.
+- A request a page starts by itself at a moment your test does not wait for, such as a prefetch or a poll on a timer, is recorded only if it started before the test ended. The fingerprint can then differ from run to run. So can a path with a new id in it on each load, and a built file with a hash in its name that a page asks for with `fetch`. Holding these still is planned.
+- A request in `beforeAll` or `afterAll` belongs to no test. Requests to other sites and WebSockets are not recorded, nor is a beacon a page sends while it unloads.
+- A request belongs to the test that is running when it starts. If a test opens a page with `browser.newContext()` or `browser.newPage()` and leaves it open, whatever that page asks for later counts for the tests that run after it in the same worker. Close such a page, or open it in `beforeAll` when the tests after it are meant to use it.
+- A path longer than 2,048 characters is written `/[REDACTED]`, for a page and for an endpoint.
+- The method is written in capitals. A method that is not one word of letters is written `OTHER`.
 - A visit is matched to a route by its path alone. A redirect or a rewrite in `next.config.*` or in middleware, a `basePath` and a locale prefix are not read, so a visit that one of them reroutes can count for the wrong route or for none.
 - A visit to an address the map does not know of can count for a dynamic route that fits it: a file in `public/`, or a file Next.js serves by another convention, such as `sitemap.ts`. A test that opens `/sitemap.xml` counts for `/[slug]` when the app has that route.
 - A path that was redacted whole, written `/[REDACTED]`, counts for no route. A path with one redacted part, such as `/users/[REDACTED]`, counts for the route that serves it.
 - The limits of the map itself are under [`jevy map`](#jevy-map).
-- A fingerprint holds pages and elements. What a test asserts, the endpoints it calls and the client code it runs are planned. `jevy coverage` does not print the elements yet; they are in `fingerprints.json`.
+- A fingerprint holds pages, elements and endpoints. What a test asserts and the client code it runs are planned. `jevy coverage` does not print the elements yet; they are in `fingerprints.json`.
 - An element is recorded for an action on a locator: `click`, `dblclick`, `tap`, `fill`, `clear`, `type`, `pressSequentially`, `press`, `check`, `uncheck`, `setChecked` and `selectOption`. Not recorded: `page.click(selector)` and the other selector methods of a page or a frame, `page.keyboard` and `page.mouse`, element handles, and `hover`, `focus`, `dragTo`, `setInputFiles` and `dispatchEvent`.
 - Only a browser Jevy's `test` gives you is recorded: the `page` and `context` fixtures, and contexts made from the `browser` fixture. A browser your test launches itself is not.
 - An element with no role of its own, such as a `<div>` with a click handler, is recorded as `generic` with no name.
@@ -276,8 +291,8 @@ Known limits. Step 5 is not finished.
 - The action's own timeout starts once the element is read. An element that appears late and is not ready at once can so be acted on a little after the moment the action alone would have given up.
 - The read costs a few milliseconds per action on an ordinary page. It walks the document twice to find secret fields, so it grows with the page: on a page of 20,000 elements a click took 139 ms instead of 46 ms, and a key press on `<body>` 194 ms instead of 5 ms.
 - The name is read when the element is first in the page. A page that renames an element before the action reaches it, such as a button that reads "Loading" until it is enabled, can be recorded under either name. So can a name that holds changing text, such as a timestamp or an id: the fingerprint then differs from run to run. Holding such a name still is planned.
-- The app is the origin of the test's `baseURL`; a visit to another site is left out. A test with no `baseURL` keeps the pages of every site it visits, because nothing says which one is the app.
-- The `baseURL` origin is compared exactly: with a `baseURL` on `localhost`, a visit to the same app at `127.0.0.1` is left out.
+- The app is the origin of the test's `baseURL`; a visit or a request to another site is left out. A test with no `baseURL` keeps the pages and the requests of every site, because nothing says which one is the app.
+- The `baseURL` origin is compared exactly: with a `baseURL` on `localhost`, a visit or a request to the same app at `127.0.0.1` is left out.
 - A test declared with Playwright's own `test`, and a skipped test, has no fingerprint. Pages opened in a browser you launch yourself (`chromium.launch()`), or in a context from `launchPersistentContext`, are not recorded. A navigation in `afterAll` belongs to no test.
 - A navigation the test does not wait for may or may not be recorded, so a test that ends on one can have a different fingerprint from run to run. On a page shared between tests, such a late navigation counts for the next test.
 - A static route that itself matches a redaction rule (a folder named like a phone number, say) is recorded as `[REDACTED]` and so never matched: it reads as uncovered.
@@ -328,17 +343,19 @@ Lists every page and API endpoint of your app, each with its route and its file.
 
     jevy map
 
-    jevy map: 6 pages and 1 API endpoint
+    jevy map: 7 pages and 2 API endpoints
 
     Pages
       /  (app/page.tsx)
       /about  (app/about/page.tsx)
       /cart  (app/(shop)/cart/page.tsx)
       /docs/[...slug]  (app/docs/[...slug]/page.tsx)
+      /orders  (app/orders/page.tsx)
       /orders/[id]  (app/orders/[id]/page.tsx)
       /pricing  (app/pricing/page.tsx)
 
     API endpoints
+      /api/orders  (app/api/orders/route.ts)
       /api/orders/[id]  (app/api/orders/[id]/route.ts)
 
     Not mapped: 1 file
@@ -368,7 +385,7 @@ In roadmap order. Everything in this section is intended usage and will change. 
 
 **Measuring the two risky assumptions (step 4).** How often the hash of an unchanged real page changes, and how often a model judge is right. The result decides when a project should switch `toSatisfy` to blocking and whether the cache key keeps its current shape.
 
-**The app map and test fingerprints (step 5).** Jevy reads your routes, pages and API endpoints from the codebase, and records what each test visits, clicks, checks and executes. You mark the critical areas. The result shows what is covered, by which tests, and what is not. Three slices work today: the map of pages and API endpoints (`jevy map`, above), the tests that visit each page (`jevy coverage`, above), and the elements each test uses, in `fingerprints.json`.
+**The app map and test fingerprints (step 5).** Jevy reads your routes, pages and API endpoints from the codebase, and records what each test visits, clicks, checks and executes. You mark the critical areas. The result shows what is covered, by which tests, and what is not. Four slices work today: the map of pages and API endpoints (`jevy map`, above), the tests that visit each page and the tests that call each API endpoint (`jevy coverage`, above), and the elements each test uses, in `fingerprints.json`.
 
 **Tests that earn their place (step 6).** An admission check for every new test, whoever wrote it. It must trace to a line in a short plan a person approved, must not duplicate an existing test, and must either cover something uncovered or catch a deliberately planted bug that nothing else catches. `jevy suite` lists existing tests that add nothing.
 

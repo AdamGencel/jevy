@@ -47,6 +47,7 @@ export {
   validateFingerprint,
 } from "./fingerprint/schema.js";
 export type {
+  CalledEndpoint,
   FingerprintedTest,
   JevyFingerprints,
   TestFingerprint,

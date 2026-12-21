@@ -115,9 +115,9 @@ describe("the element a locator names, from its accessibility tree", () => {
     ["no name", { role: "document" }],
   ])("always gives what a fingerprint accepts: %s", (_what, tree) => {
     const elements = [elementOf(tree)];
-    expect(validateFingerprint({ pages: [], elements }).elements).toEqual(
-      elements,
-    );
+    expect(
+      validateFingerprint({ pages: [], elements, endpoints: [] }).elements,
+    ).toEqual(elements);
   });
 });
 
@@ -150,8 +150,8 @@ describe("the elements a test used, as its fingerprint lists them", () => {
       { role: "link", name: "a" },
       { role: "link", name: "a" },
     ]);
-    expect(validateFingerprint({ pages: [], elements }).elements).toEqual(
-      elements,
-    );
+    expect(
+      validateFingerprint({ pages: [], elements, endpoints: [] }).elements,
+    ).toEqual(elements);
   });
 });

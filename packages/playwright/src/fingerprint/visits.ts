@@ -102,12 +102,28 @@ export function pagesOf(
   const app = originOf(baseURL);
   const pages = new Set<string>();
   for (const url of urls) {
-    const visited = parse(url);
-    if (visited === undefined || !isSite(visited)) continue;
-    if (app !== undefined && visited.origin !== app) continue;
-    pages.add(redactPath(visited.pathname));
+    const page = appPath(url, app);
+    if (page !== undefined) pages.add(page);
   }
   return [...pages].sort(compareText);
+}
+
+/**
+ * The redacted path of an address of the app, by the rules of `pagesOf`;
+ * undefined for an address of another site, or of no site. `app` is the
+ * app's origin as `originOf` gives it. The endpoints a test calls are read
+ * with the same rules (`endpointsOf`), so that a page and a request are
+ * the app's, or not, together.
+ */
+export function appPath(
+  url: string,
+  app: string | undefined,
+  redact: (text: string) => string = redactText,
+): string | undefined {
+  const address = parse(url);
+  if (address === undefined || !isSite(address)) return undefined;
+  if (app !== undefined && address.origin !== app) return undefined;
+  return redactPath(address.pathname, redact);
 }
 
 /**
@@ -124,11 +140,16 @@ export function pagesOf(
  * Redaction fails closed (DESIGN.md §5.4): when it cannot vouch for its own
  * result it throws, and then no part of the path is written. The visit is
  * still recorded, as `/[REDACTED]`.
+ *
+ * So is a path longer than {@link MAX_PATH}. The rules' cost grows with the
+ * square of a part's length: a path of 120,000 characters held the end of
+ * its test for half a minute. A path that long holds data, not a route.
  */
 export function redactPath(
   pathname: string,
   redact: (text: string) => string = redactText,
 ): string {
+  if (pathname.length > MAX_PATH) return `/${REDACTED}`;
   try {
     return redact(pathname)
       .split("/")
@@ -144,6 +165,13 @@ export function redactPath(
     throw error;
   }
 }
+
+/**
+ * The longest path that is read, in characters: what a browser's address
+ * bar and most servers take for a whole address. Redacting one takes a few
+ * milliseconds.
+ */
+const MAX_PATH = 2_048;
 
 function decodeSegment(segment: string): string {
   try {
@@ -173,7 +201,7 @@ function isSite(url: URL): boolean {
 }
 
 /** The base URL's origin, or undefined when there is none to go by. */
-function originOf(baseURL: string | undefined): string | undefined {
+export function originOf(baseURL: string | undefined): string | undefined {
   const base = parse(baseURL);
   return base !== undefined && isSite(base) ? base.origin : undefined;
 }

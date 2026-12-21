@@ -156,6 +156,10 @@ _Avoid_: fingerprint alone
 An element a test acted on through a locator: clicked, filled, checked, chosen from or pressed a key on. An action on something inside a control, such as the text in a button, uses the control. A test fingerprint lists a used element by its role and its accessible name, never by its value. A row or a cell of a table is listed with no name, because its name is the table's data.
 _Avoid_: used element for one the test only read or asserted on
 
+**Called endpoint**:
+A request one of a test's pages made to the app, as a test fingerprint lists it: its method and its path, never its query string, headers or body. The request for a page is one too. The coverage view puts it under the API endpoint that serves its path.
+_Avoid_: called endpoint for a request the test sends itself with Playwright's `request` fixture, which is not recorded
+
 **Coverage view**:
 The app map joined with the test fingerprints: which parts of the app are covered, by which tests, and which are not.
 _Avoid_: coverage alone, where code coverage could be meant

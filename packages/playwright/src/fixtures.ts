@@ -7,6 +7,13 @@ import {
   stopRecordingElements,
 } from "./fingerprint/elements.js";
 import {
+  beginEndpoints,
+  endEndpoints,
+  endpointsOf,
+  recordEndpointsIn,
+} from "./fingerprint/endpoints.js";
+import type { SeenRequest } from "./fingerprint/endpoints.js";
+import {
   FINGERPRINT_ATTACHMENT_CONTENT_TYPE,
   FINGERPRINT_ATTACHMENT_NAME,
   serialiseFingerprint,
@@ -44,13 +51,14 @@ interface JevyWorkerFixtures {
 const remembering = new WeakSet<BrowserContext>();
 
 /**
- * What Jevy does to every context a test can reach: watch its pages and
- * the actions on its locators for the test fingerprint, and add the init
- * script. The watching comes first and awaits nothing, so no navigation and
- * no action can happen before it.
+ * What Jevy does to every context a test can reach: watch its pages, its
+ * requests and the actions on its locators for the test fingerprint, and
+ * add the init script. The watching comes first and awaits nothing, so no
+ * navigation, no request and no action can happen before it.
  */
 async function rememberOn(context: BrowserContext): Promise<void> {
   watchContext(context);
+  recordEndpointsIn(context);
   recordElementsIn(context);
   if (remembering.has(context)) return;
   remembering.add(context);
@@ -58,20 +66,22 @@ async function rememberOn(context: BrowserContext): Promise<void> {
 }
 
 /**
- * Attach the test's fingerprint: the pages it visited and the elements it
- * used. Every test declared with Jevy's `test` gets one, a test that
- * visited and used nothing included, so the reporter can tell "visited no
- * page" from "nothing was recorded".
+ * Attach the test's fingerprint: the pages it visited, the elements it
+ * used and the endpoints its pages called. Every test declared with Jevy's
+ * `test` gets one, a test that visited, used and called nothing included,
+ * so the reporter can tell "visited no page" from "nothing was recorded".
  */
 async function attachFingerprint(
   testInfo: TestInfo,
   visited: readonly string[],
   baseURL: string | undefined,
   elements: readonly UsedElement[],
+  requests: readonly SeenRequest[],
 ): Promise<void> {
   const pages = pagesOf(visited, baseURL);
+  const endpoints = endpointsOf(requests, baseURL);
   await testInfo.attach(FINGERPRINT_ATTACHMENT_NAME, {
-    body: serialiseFingerprint({ pages, elements }),
+    body: serialiseFingerprint({ pages, elements, endpoints }),
     contentType: FINGERPRINT_ATTACHMENT_CONTENT_TYPE,
   });
 }
@@ -130,10 +140,11 @@ function rememberOnNewContexts(browser: Browser): () => void {
  *   later check contradicted never becomes a replayable record.
  *   `testInfo.status` and `testInfo.errors` are final there, after a soft
  *   failure too (checked on Playwright 1.63). It also records the pages the
- *   test visits and the elements it uses, hooks included, and attaches
- *   them as the test's fingerprint when the test ends, whatever its
- *   outcome. It is set up before the test's context and torn down after it,
- *   so every navigation has been reported by then.
+ *   test visits, the elements it uses and the endpoints its pages call,
+ *   hooks included, and attaches them as the test's fingerprint when the
+ *   test ends, whatever its outcome. It is set up before the test's context
+ *   and torn down after it, so every navigation and every request has been
+ *   reported by then.
  *
  * To record the elements, the action methods of Playwright's `Locator`
  * class are replaced in the worker (see `fingerprint/elements.ts`), and put
@@ -174,6 +185,7 @@ export const test = base.extend<
     async ({ decider, baseURL }, use, testInfo) => {
       const run = beginTest(testInfo, decider);
       beginVisits();
+      beginEndpoints();
       beginElements();
       try {
         await use(undefined);
@@ -182,12 +194,13 @@ export const test = base.extend<
       }
       const visited = endVisits();
       const used = endElements();
+      const requests = endEndpoints();
       await run.finish({
         status: testInfo.status,
         expectedStatus: testInfo.expectedStatus,
         errors: testInfo.errors,
       });
-      await attachFingerprint(testInfo, visited, baseURL, used);
+      await attachFingerprint(testInfo, visited, baseURL, used, requests);
     },
     { auto: true },
   ],

@@ -11,7 +11,16 @@ const TEST = {
     { role: "button", name: "Save" },
     { role: "textbox", name: "" },
   ],
+  endpoints: [
+    { method: "GET", path: "/api/orders" },
+    { method: "POST", path: "/api/orders" },
+  ],
 };
+
+/** `TEST` with other endpoints. */
+function calling(...endpoints: readonly unknown[]): unknown {
+  return { ...TEST, endpoints };
+}
 
 function file(tests: readonly unknown[], extra: object = {}): string {
   return JSON.stringify({ v: 1, tool: "jevy-fingerprints", tests, ...extra });
@@ -19,13 +28,19 @@ function file(tests: readonly unknown[], extra: object = {}): string {
 
 describe("fingerprints.json, as jevy coverage reads it", () => {
   it("gives each test's identity and pages", () => {
-    // The elements each test used come with them.
+    // The elements each test used and the endpoints it called come with them.
     expect(parseFingerprints(file([TEST]))).toEqual([TEST]);
   });
 
   it("may list no test, and a test may have no project or page", () => {
     expect(parseFingerprints(file([]))).toEqual([]);
-    const bare = { ...TEST, project: "", pages: [], elements: [] };
+    const bare = {
+      ...TEST,
+      project: "",
+      pages: [],
+      elements: [],
+      endpoints: [],
+    };
     expect(parseFingerprints(file([bare]))).toEqual([bare]);
   });
 
@@ -111,6 +126,63 @@ describe("fingerprints.json, as jevy coverage reads it", () => {
       "an element whose name is not a string",
       file([{ ...TEST, elements: [{ role: "button", name: null }] }]),
     ],
+    ["no endpoints", file([{ ...TEST, endpoints: undefined }])],
+    ["endpoints that are not a list", file([{ ...TEST, endpoints: {} }])],
+    ["an endpoint that is not an object", file([calling("GET /api")])],
+    [
+      "an endpoint with an unknown key",
+      file([calling({ method: "GET", path: "/api", query: "token=1" })]),
+    ],
+    ["an endpoint with no path", file([calling({ method: "GET" })])],
+    ["an endpoint with no method", file([calling({ path: "/api" })])],
+    [
+      "an endpoint whose method is not a string",
+      file([calling({ method: 1, path: "/api" })]),
+    ],
+    [
+      "an endpoint whose method is empty",
+      file([calling({ method: "", path: "/api" })]),
+    ],
+    [
+      "an endpoint whose method is not one word of capitals",
+      file([calling({ method: "get it", path: "/api" })]),
+    ],
+    [
+      "an endpoint whose method has a control character",
+      file([calling({ method: "GET\u001b", path: "/api" })]),
+    ],
+    [
+      "an endpoint whose path is not a string",
+      file([calling({ method: "GET", path: null })]),
+    ],
+    [
+      "an endpoint whose path does not start with a slash",
+      file([calling({ method: "GET", path: "api" })]),
+    ],
+    [
+      "an endpoint whose path has a query string",
+      file([calling({ method: "GET", path: "/api?token=1" })]),
+    ],
+    [
+      "an endpoint whose path has a fragment",
+      file([calling({ method: "GET", path: "/api#top" })]),
+    ],
+    [
+      "an endpoint whose path has a line break",
+      file([calling({ method: "GET", path: "/a\nb" })]),
+    ],
+    [
+      "an endpoint whose path has a control character",
+      file([calling({ method: "GET", path: "/a\u001b[2J" })]),
+    ],
+    [
+      "an endpoint listed twice",
+      file([calling(TEST.endpoints[0], TEST.endpoints[0])]),
+    ],
+    [
+      "endpoints out of order",
+      file([calling(TEST.endpoints[1], TEST.endpoints[0])]),
+    ],
   ])("refuses %s", (_what, text) => {
     expect(() => parseFingerprints(text)).toThrow(CoverageError);
   });
@@ -139,6 +211,25 @@ describe("fingerprints.json, as jevy coverage reads it", () => {
       /tests\[0\]\.elements\[1\]/,
     );
   });
+
+  it("says which endpoint is wrong, without echoing it", () => {
+    const bad = { method: "GET", path: "/api/orders?token=s3cret" };
+    const text = file([calling(TEST.endpoints[0], bad)]);
+    expect(() => parseFingerprints(text)).toThrow(/tests\[0\]\.endpoints\[1\]/);
+    expect(() => parseFingerprints(text)).not.toThrow(/s3cret/);
+  });
+
+  it.each(["elements", "endpoints"])(
+    "says to run the tests again when a test has no %s, as an older reporter wrote it",
+    (key) => {
+      const old = Object.fromEntries(
+        Object.entries(TEST).filter(([name]) => name !== key),
+      );
+      expect(() => parseFingerprints(file([old]))).toThrow(
+        new RegExp(`missing key ${key} in tests\\[0\\].*run the tests again`),
+      );
+    },
+  );
 
   it("says which test is wrong", () => {
     expect(() =>

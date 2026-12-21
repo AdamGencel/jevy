@@ -28,8 +28,22 @@ export interface TestPages {
   readonly pages: readonly string[];
 }
 
-/** One test of the file: its pages, and the elements it used. */
-export interface FingerprintedTest extends TestPages {
+/** An endpoint a test's pages called: the request's method and its path. */
+export interface CalledEndpoint {
+  /** In capitals: `GET`, `POST`. */
+  readonly method: string;
+  /** With no host, query string or fragment. */
+  readonly path: string;
+}
+
+/** One test, the pages it visited and the endpoints its pages called. */
+export interface TestCalls extends TestPages {
+  /** Each method and path once, by path and then by method. */
+  readonly endpoints: readonly CalledEndpoint[];
+}
+
+/** One test of the file: its pages, its endpoints, and the elements it used. */
+export interface FingerprintedTest extends TestCalls {
   /** The view does not print them yet; they are read so the file is checked whole. */
   readonly elements: readonly UsedElement[];
 }
@@ -37,8 +51,9 @@ export interface FingerprintedTest extends TestPages {
 const VERSION = 1;
 const TOOL = "jevy-fingerprints";
 const FILE_KEYS = ["v", "tool", "tests"];
-const TEST_KEYS = ["spec", "project", "test", "pages", "elements"];
+const TEST_KEYS = ["spec", "project", "test", "pages", "elements", "endpoints"];
 const ELEMENT_KEYS = ["role", "name"];
+const ENDPOINT_KEYS = ["method", "path"];
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -67,7 +82,22 @@ export function parseFingerprints(text: string): readonly FingerprintedTest[] {
   );
 }
 
+/**
+ * The parts of a fingerprint that were added without a new version of the
+ * file. A test that lacks one was written by an older reporter, and the
+ * message says what to do about it.
+ */
+const ADDED_KEYS = ["elements", "endpoints"];
+
 function testPages(value: unknown, where: string): FingerprintedTest {
+  if (typeof value === "object" && value !== null) {
+    const added = ADDED_KEYS.find((key) => !Object.hasOwn(value, key));
+    if (added !== undefined) {
+      fail(
+        `missing key ${added} in ${where}: the file was written by an older @jevyjs/playwright than this jevy reads; run the tests again`,
+      );
+    }
+  }
   const fields = exactObject(value, TEST_KEYS, where);
   const { spec, project } = fields;
   if (typeof spec !== "string" || spec === "") {
@@ -82,7 +112,52 @@ function testPages(value: unknown, where: string): FingerprintedTest {
     test: titles(fields["test"], `${where}.test`),
     pages: pages(fields["pages"], `${where}.pages`),
     elements: elements(fields["elements"], `${where}.elements`),
+    endpoints: endpoints(fields["endpoints"], `${where}.endpoints`),
   };
+}
+
+/**
+ * The writer's rules for an endpoint, written again: a method is one word
+ * of capital letters, a path starts with a slash and holds no query string,
+ * fragment, whitespace or control character, and the endpoints are listed
+ * once each, by path and then by method. Both are printed, so neither may
+ * hold what could pass for another line of the view.
+ */
+const METHOD = /^[A-Z]+$/;
+const PATH = /^\/[^\s?#\p{Cc}]*$/u;
+
+function endpoints(value: unknown, where: string): readonly CalledEndpoint[] {
+  if (!Array.isArray(value)) fail(`${where} must be an array`);
+  const list = (value as readonly unknown[]).map((one, index) =>
+    endpoint(one, `${where}[${String(index)}]`),
+  );
+  list.forEach((one, index) => {
+    const previous = list[index - 1];
+    if (previous !== undefined && !isCalledBefore(previous, one)) {
+      fail(
+        `${where} must list each endpoint once, by path and then by method, in code-unit order`,
+      );
+    }
+  });
+  return list;
+}
+
+function isCalledBefore(a: CalledEndpoint, b: CalledEndpoint): boolean {
+  return a.path < b.path || (a.path === b.path && a.method < b.method);
+}
+
+/** The message names the place and the rule, never the path: it may hold anything. */
+function endpoint(value: unknown, where: string): CalledEndpoint {
+  const { method, path } = exactObject(value, ENDPOINT_KEYS, where);
+  if (typeof method !== "string" || !METHOD.test(method)) {
+    fail(`${where}.method must be one word of capital letters`);
+  }
+  if (typeof path !== "string" || !PATH.test(path)) {
+    fail(
+      `${where}.path must start with a slash, with no query string, fragment or whitespace`,
+    );
+  }
+  return { method, path };
 }
 
 /**
