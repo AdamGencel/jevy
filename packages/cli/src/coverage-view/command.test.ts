@@ -30,6 +30,11 @@ interface Visit {
   readonly spec: string;
   readonly test: readonly string[];
   readonly pages: readonly string[];
+  /** The endpoints the test called; none when left out. */
+  readonly endpoints?: readonly {
+    readonly method: string;
+    readonly path: string;
+  }[];
 }
 
 function fingerprints(tests: readonly Visit[]): string {
@@ -37,7 +42,12 @@ function fingerprints(tests: readonly Visit[]): string {
     v: 1,
     tool: "jevy-fingerprints",
     // A test of these used no element; the view does not print elements.
-    tests: tests.map((one) => ({ project: "chromium", ...one, elements: [] })),
+    tests: tests.map((one) => ({
+      project: "chromium",
+      endpoints: [],
+      ...one,
+      elements: [],
+    })),
   })}\n`;
 }
 
@@ -233,8 +243,61 @@ describe("jevy coverage", () => {
         "/orders/new  (app/orders/new/page.tsx)",
         "  uncovered: no test visits this page",
         "",
-        "API endpoints: 1, and the tests that call it are not recorded yet",
+        "API endpoints: 0 of 1 is called by a test",
         "  /api/orders  (app/api/orders/route.ts)",
+        "    uncovered: no test calls this endpoint",
+        "",
+      ].join("\n"),
+      stderr: "",
+    });
+  });
+
+  it("lists the tests that call each API endpoint, with the methods", async () => {
+    await file("app/orders/page.tsx");
+    await file("app/api/orders/route.ts");
+    await file("app/api/orders/[id]/route.ts");
+    await file("app/api/health/route.ts");
+    const orders = { spec: "tests/a.spec.ts", pages: ["/orders"] };
+    await file(
+      "jevy-report/fingerprints.json",
+      fingerprints([
+        {
+          ...orders,
+          test: ["lists the orders"],
+          endpoints: [
+            { method: "GET", path: "/api/orders" },
+            { method: "GET", path: "/orders" },
+          ],
+        },
+        {
+          ...orders,
+          test: ["adds and removes an order"],
+          endpoints: [
+            { method: "GET", path: "/api/orders" },
+            { method: "POST", path: "/api/orders" },
+            { method: "DELETE", path: "/api/orders/42" },
+            { method: "GET", path: "/orders" },
+          ],
+        },
+      ]),
+    );
+    expect(await run()).toEqual({
+      code: 0,
+      stdout: [
+        "jevy coverage: 1 of 1 page is visited by a test (the last run recorded 2 tests)",
+        "",
+        "/orders  (app/orders/page.tsx)",
+        "  tests/a.spec.ts › adds and removes an order [chromium]",
+        "  tests/a.spec.ts › lists the orders [chromium]",
+        "",
+        "API endpoints: 2 of 3 are called by a test",
+        "  /api/health  (app/api/health/route.ts)",
+        "    uncovered: no test calls this endpoint",
+        "  /api/orders  (app/api/orders/route.ts)",
+        "    GET, POST  tests/a.spec.ts › adds and removes an order [chromium]",
+        "    GET  tests/a.spec.ts › lists the orders [chromium]",
+        "  /api/orders/[id]  (app/api/orders/[id]/route.ts)",
+        "    DELETE  tests/a.spec.ts › adds and removes an order [chromium]",
         "",
       ].join("\n"),
       stderr: "",

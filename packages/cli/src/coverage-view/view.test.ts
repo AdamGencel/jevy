@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppMap, MappedPage } from "../map/app-router.js";
-import type { TestPages } from "./fingerprints.js";
+import type { CalledEndpoint, TestCalls } from "./fingerprints.js";
 import { buildCoverage, formatCoverage, type CoverageView } from "./view.js";
 
 function test(
@@ -8,8 +8,32 @@ function test(
   titles: readonly string[],
   pages: readonly string[],
   project = "chromium",
-): TestPages {
-  return { spec, project, test: titles, pages };
+): TestCalls {
+  return { spec, project, test: titles, pages, endpoints: [] };
+}
+
+/** A test that visited no page and called these, each written "GET /path". */
+function caller(
+  spec: string,
+  titles: readonly string[],
+  calls: readonly string[],
+  project = "chromium",
+): TestCalls {
+  const endpoints = calls.map((call): CalledEndpoint => {
+    const [method = "", path = ""] = call.split(" ");
+    return { method, path };
+  });
+  return { spec, project, test: titles, pages: [], endpoints };
+}
+
+/** Each endpoint of the view with its callers, each written "GET,POST spec". */
+function callers(view: CoverageView): readonly (readonly string[])[] {
+  return view.endpoints.map((endpoint) => [
+    endpoint.route,
+    ...endpoint.callers.map(
+      (one) => `${one.methods.join(",")} ${one.test.spec}`,
+    ),
+  ]);
 }
 
 const MAP = {
@@ -256,7 +280,168 @@ describe("the coverage view of an app with dynamic routes", () => {
 
   it("carries the API endpoints of the map", () => {
     const map = mapOf(["/"], ["/api/health"]);
-    expect(buildCoverage(map, []).endpoints).toEqual(map.endpoints);
+    // Each with its callers: none here.
+    expect(buildCoverage(map, []).endpoints).toEqual([
+      { route: "/api/health", file: "app/api/health/route.ts", callers: [] },
+    ]);
+  });
+});
+
+describe("the coverage view of the API endpoints", () => {
+  const API = mapOf(["/", "/orders"], ["/api/orders", "/api/orders/[id]"]);
+
+  it("joins each endpoint with the tests that call it, and their methods", () => {
+    const list = caller("a.spec.ts", ["list"], ["GET /api/orders"]);
+    const add = caller(
+      "b.spec.ts",
+      ["add"],
+      ["GET /api/orders", "POST /api/orders"],
+    );
+    expect(buildCoverage(API, [add, list]).endpoints).toEqual([
+      {
+        route: "/api/orders",
+        file: "app/api/orders/route.ts",
+        callers: [
+          { test: list, methods: ["GET"] },
+          { test: add, methods: ["GET", "POST"] },
+        ],
+      },
+      {
+        route: "/api/orders/[id]",
+        file: "app/api/orders/[id]/route.ts",
+        callers: [],
+      },
+    ]);
+  });
+
+  it("puts a called path under the dynamic endpoint that serves it", () => {
+    const view = buildCoverage(API, [
+      caller("a.spec.ts", ["x"], ["DELETE /api/orders/42"]),
+    ]);
+    expect(callers(view)).toEqual([
+      ["/api/orders"],
+      ["/api/orders/[id]", "DELETE a.spec.ts"],
+    ]);
+  });
+
+  it("lists a test once under an endpoint it called at two addresses", () => {
+    const view = buildCoverage(API, [
+      caller(
+        "a.spec.ts",
+        ["x"],
+        ["GET /api/orders/1", "GET /api/orders/2", "PUT /api/orders/2/"],
+      ),
+    ]);
+    expect(callers(view)).toEqual([
+      ["/api/orders"],
+      ["/api/orders/[id]", "GET,PUT a.spec.ts"],
+    ]);
+  });
+
+  it("lists the methods once each, in code-unit order", () => {
+    const view = buildCoverage(API, [
+      caller(
+        "a.spec.ts",
+        ["x"],
+        ["POST /api/orders", "GET /api/orders", "DELETE /api/orders/"],
+      ),
+    ]);
+    expect(callers(view)[0]).toEqual([
+      "/api/orders",
+      "DELETE,GET,POST a.spec.ts",
+    ]);
+  });
+
+  it("does not depend on the order of the tests", () => {
+    const tests = [
+      caller("b.spec.ts", ["x"], ["GET /api/orders"]),
+      caller("a.spec.ts", ["y"], ["GET /api/orders"]),
+      caller("a.spec.ts", ["x"], ["GET /api/orders"], "firefox"),
+      caller("a.spec.ts", ["x"], ["GET /api/orders"], "chromium"),
+    ];
+    const forwards = buildCoverage(API, tests);
+    expect(buildCoverage(API, [...tests].reverse())).toEqual(forwards);
+    expect(
+      forwards.endpoints[0]?.callers.map(({ test: one }) =>
+        [one.spec, ...one.test, one.project].join(" "),
+      ),
+    ).toEqual([
+      "a.spec.ts x chromium",
+      "a.spec.ts x firefox",
+      "a.spec.ts y chromium",
+      "b.spec.ts x chromium",
+    ]);
+  });
+
+  it("does not put the request for a page under an endpoint", () => {
+    // Every page the browser loads is a GET in the fingerprint.
+    const view = buildCoverage(mapOf(["/orders"], ["/[...rest]", "/api"]), [
+      caller("a.spec.ts", ["x"], ["GET /orders"]),
+    ]);
+    expect(callers(view)).toEqual([["/[...rest]"], ["/api"]]);
+  });
+
+  it("does not count a call for a page", () => {
+    const view = buildCoverage(API, [
+      caller("a.spec.ts", ["x"], ["GET /orders", "GET /api/orders"]),
+    ]);
+    expect(counts(view)).toEqual([0, 0]);
+  });
+
+  it("counts a visit to an endpoint's address as a call only when it is recorded as one", () => {
+    // The pages alone do not say a request reached the endpoint.
+    const visited = test("a.spec.ts", ["x"], ["/api/orders"]);
+    expect(callers(buildCoverage(API, [visited]))).toEqual([
+      ["/api/orders"],
+      ["/api/orders/[id]"],
+    ]);
+  });
+
+  it("puts a call under the endpoint when a page and an endpoint share a route", () => {
+    // Next.js refuses to build such an app; the call is still the endpoint's.
+    const view = buildCoverage(mapOf(["/a"], ["/a"]), [
+      caller("a.spec.ts", ["x"], ["POST /a"]),
+    ]);
+    expect(callers(view)).toEqual([["/a", "POST a.spec.ts"]]);
+    expect(counts(view)).toEqual([0]);
+  });
+
+  it("does not put a call a parallel route's page answers under a dynamic endpoint", () => {
+    const map: AppMap = {
+      ...mapOf([], ["/dashboard/[id]"]),
+      unmapped: [
+        {
+          file: "app/dashboard/@team/settings/page.tsx",
+          why: "under a parallel route, @team",
+          route: "/dashboard/settings",
+        },
+      ],
+    };
+    const view = buildCoverage(map, [
+      caller("a.spec.ts", ["x"], ["GET /dashboard/settings"]),
+    ]);
+    expect(callers(view)).toEqual([["/dashboard/[id]"]]);
+  });
+
+  it("puts a path with one redacted part under its dynamic endpoint", () => {
+    const view = buildCoverage(mapOf([], ["/api/users/[email]"]), [
+      caller("a.spec.ts", ["x"], ["GET /api/users/[REDACTED]"]),
+    ]);
+    expect(callers(view)).toEqual([["/api/users/[email]", "GET a.spec.ts"]]);
+  });
+
+  it("puts a path that was redacted whole under no endpoint", () => {
+    const view = buildCoverage(mapOf([], ["/[...rest]", "/[slug]"]), [
+      caller("a.spec.ts", ["x"], ["GET /[REDACTED]"]),
+    ]);
+    expect(callers(view)).toEqual([["/[...rest]"], ["/[slug]"]]);
+  });
+
+  it("puts a call under both of two folders a browser cannot tell apart", () => {
+    const view = buildCoverage(mapOf([], ["/cafe\u0301", "/caf\u00e9"]), [
+      caller("a.spec.ts", ["x"], ["GET /caf%C3%A9"]),
+    ]);
+    expect(callers(view).map((one) => one.length)).toEqual([2, 2]);
   });
 });
 
@@ -352,6 +537,7 @@ describe("the coverage view, printed", () => {
   });
 
   it("lists the API endpoints, and says their callers are not recorded", () => {
+    // The callers are recorded now. With no test recorded, none is listed.
     const view = buildCoverage(
       mapOf(["/"], ["/api/health", "/api/orders/[id]"]),
       [],
@@ -363,12 +549,61 @@ describe("the coverage view, printed", () => {
         "/  (app/page.tsx)",
         "  uncovered: no test visits this page",
         "",
-        "API endpoints: 2, and the tests that call them are not recorded yet",
+        "API endpoints: 0 of 2 are called by a test",
         "  /api/health  (app/api/health/route.ts)",
+        "    uncovered: no test calls this endpoint",
         "  /api/orders/[id]  (app/api/orders/[id]/route.ts)",
+        "    uncovered: no test calls this endpoint",
         "",
       ].join("\n"),
     );
+  });
+
+  it("lists each API endpoint with the tests that call it, and says which are uncovered", () => {
+    const view = buildCoverage(
+      mapOf(["/"], ["/api/health", "/api/orders", "/api/orders/[id]"]),
+      [
+        caller("tests/b.spec.ts", ["orders", "add"], ["POST /api/orders"]),
+        caller(
+          "tests/a.spec.ts",
+          ["list"],
+          ["GET /api/orders", "GET /api/orders/7", "DELETE /api/orders/7"],
+          "",
+        ),
+      ],
+    );
+    expect(formatCoverage(view)).toBe(
+      [
+        "jevy coverage: 0 of 1 page is visited by a test (the last run recorded 2 tests)",
+        "",
+        "/  (app/page.tsx)",
+        "  uncovered: no test visits this page",
+        "",
+        "API endpoints: 2 of 3 are called by a test",
+        "  /api/health  (app/api/health/route.ts)",
+        "    uncovered: no test calls this endpoint",
+        "  /api/orders  (app/api/orders/route.ts)",
+        "    GET  tests/a.spec.ts › list",
+        "    POST  tests/b.spec.ts › orders › add [chromium]",
+        "  /api/orders/[id]  (app/api/orders/[id]/route.ts)",
+        "    DELETE, GET  tests/a.spec.ts › list",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it.each([
+    [1, 1, "API endpoints: 1 of 1 is called by a test"],
+    [1, 2, "API endpoints: 1 of 2 are called by a test"],
+    [2, 2, "API endpoints: 2 of 2 are called by a test"],
+    [0, 2, "API endpoints: 0 of 2 are called by a test"],
+  ])("counts %i of %i called endpoints", (called, total, line) => {
+    const routes = ["/api/a", "/api/b"].slice(0, total);
+    const calls = routes.slice(0, called).map((route) => `GET ${route}`);
+    const text = formatCoverage(
+      buildCoverage(mapOf([], routes), [caller("a.spec.ts", ["x"], calls)]),
+    );
+    expect(text.split("\n")[2]).toBe(line);
   });
 
   it("lists the API endpoints of an app with no page", () => {
@@ -376,8 +611,9 @@ describe("the coverage view, printed", () => {
       [
         "jevy coverage: no page found",
         "",
-        "API endpoints: 1, and the tests that call it are not recorded yet",
+        "API endpoints: 0 of 1 is called by a test",
         "  /api  (app/api/route.ts)",
+        "    uncovered: no test calls this endpoint",
         "",
       ].join("\n"),
     );
@@ -468,5 +704,27 @@ describe("the coverage view, printed", () => {
     }
     expect(text).not.toContain("\njevy coverage: 9 of 9");
     expect(text).toContain("fake\\njevy coverage: 9 of 9");
+  });
+
+  it("escapes control characters in the name of a test that calls an endpoint", () => {
+    const view = buildCoverage(mapOf([], ["/api/a", "/api/b"]), [
+      caller(
+        "a\r.spec.ts",
+        ["x\n  /api/b  (app/api/b/route.ts)\n    GET  fake.spec.ts › forged"],
+        ["GET /api/a"],
+        "p\u001b[2K",
+      ),
+    ]);
+    const text = formatCoverage(view);
+    for (const control of ["\u001b", "\r"]) {
+      expect(text).not.toContain(control);
+    }
+    // The forged caller is on the real caller's line, and /api/b is uncovered.
+    expect(text).not.toContain("\n    GET  fake.spec.ts › forged");
+    // Three lines of headline, two endpoints with a line each, a final newline.
+    expect(text.split("\n")).toHaveLength(8);
+    expect(text).toContain(
+      "  /api/b  (app/api/b/route.ts)\n    uncovered: no test calls this endpoint\n",
+    );
   });
 });

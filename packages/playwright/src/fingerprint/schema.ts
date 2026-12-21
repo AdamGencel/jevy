@@ -9,8 +9,8 @@ import { JevyError } from "@jevyjs/core";
  * package. This file is the contract, so the parser accepts exactly the
  * documented shape: a typo or a new field on one side fails loudly.
  *
- * So far a fingerprint holds the pages a test visited and the elements it
- * used. What it asserted, the endpoints it called and the client code it ran
+ * So far a fingerprint holds the pages a test visited, the elements it used
+ * and the endpoints it called. What it asserted and the client code it ran
  * are planned (DESIGN.md §8.2).
  */
 
@@ -37,6 +37,18 @@ export interface UsedElement {
   readonly name: string;
 }
 
+/**
+ * An endpoint a test called: a request one of its pages made to the app
+ * (see `endpoints.ts`). It holds no query string, header or body: those are
+ * what was sent, not which endpoint was called, and are where a token is.
+ */
+export interface CalledEndpoint {
+  /** The request's method in capitals: `GET`, `POST`. */
+  readonly method: string;
+  /** The path asked for, redacted, with no host, query string or fragment. */
+  readonly path: string;
+}
+
 /** What one test did in one run. */
 export interface TestFingerprint {
   /**
@@ -49,6 +61,11 @@ export interface TestFingerprint {
    * and then by name, in code-unit order.
    */
   readonly elements: readonly UsedElement[];
+  /**
+   * Every endpoint the test's pages called (see `endpoints.ts`): each
+   * method and path once, by path and then by method, in code-unit order.
+   */
+  readonly endpoints: readonly CalledEndpoint[];
 }
 
 /** One test in `fingerprints.json`: who it is, then its fingerprint. */
@@ -71,7 +88,8 @@ export interface JevyFingerprints {
 /**
  * Parse one attached fingerprint. Throws `FingerprintError` on text that is
  * not JSON, an unknown or missing key, a page list `pagesOf` could not have
- * produced, or an element list `sortedElements` could not have.
+ * produced, an element list `sortedElements` could not have, or an endpoint
+ * list `sortedEndpoints` could not have.
  */
 export function parseFingerprint(text: string): TestFingerprint {
   let value: unknown;
@@ -99,11 +117,13 @@ export function validateFingerprint(value: unknown): TestFingerprint {
   return {
     pages: validatePages(fields["pages"]),
     elements: validateElements(fields["elements"]),
+    endpoints: validateEndpoints(fields["endpoints"]),
   };
 }
 
-const FINGERPRINT_KEYS = ["pages", "elements"];
+const FINGERPRINT_KEYS = ["pages", "elements", "endpoints"];
 const ELEMENT_KEYS = ["role", "name"];
+const ENDPOINT_KEYS = ["method", "path"];
 
 /**
  * An object with exactly `keys`. The unknown key is named, the value never:
@@ -224,6 +244,68 @@ export function sortedElements(
 /** By role, then by name, each compared by code unit. */
 function compareElements(a: UsedElement, b: UsedElement): number {
   return compareText(a.role, b.role) || compareText(a.name, b.name);
+}
+
+/**
+ * A method as it is recorded: one word of capital letters. Every method a
+ * browser sends by itself is one; `endpoints.ts` says what becomes of one
+ * that is not.
+ */
+export const ENDPOINT_METHOD = /^[A-Z]+$/;
+
+/**
+ * Each endpoint once and in order, as for pages. A path keeps the rule a
+ * page has ({@link PAGE}), so no query string can be written. Messages name
+ * the rule and never the path: a path is what the page asked for.
+ */
+function validateEndpoints(value: unknown): readonly CalledEndpoint[] {
+  if (!Array.isArray(value)) fail("endpoints must be an array");
+  const endpoints: CalledEndpoint[] = [];
+  for (const one of value as readonly unknown[]) {
+    const endpoint = validateEndpoint(one);
+    const previous = endpoints.at(-1);
+    if (previous !== undefined && compareEndpoints(previous, endpoint) >= 0) {
+      fail(
+        "endpoints must be listed once each, by path and then by method, in code-unit order",
+      );
+    }
+    endpoints.push(endpoint);
+  }
+  return endpoints;
+}
+
+function validateEndpoint(value: unknown): CalledEndpoint {
+  const { method, path } = exactObject(value, ENDPOINT_KEYS, "An endpoint");
+  if (typeof method !== "string" || !ENDPOINT_METHOD.test(method)) {
+    fail("an endpoint's method must be one word of capital letters");
+  }
+  if (typeof path !== "string" || !PAGE.test(path)) {
+    fail(
+      "an endpoint's path must start with a slash, with no query string, fragment or whitespace",
+    );
+  }
+  return { method, path };
+}
+
+/**
+ * Each endpoint once, by path and then by method: the order
+ * `fingerprints.json` and a test's attachment list them in. The order the
+ * requests were made in depends on timing: two calls a page starts together
+ * are reported in either order.
+ */
+export function sortedEndpoints(
+  endpoints: readonly CalledEndpoint[],
+): readonly CalledEndpoint[] {
+  const once = new Map<string, CalledEndpoint>();
+  for (const { method, path } of endpoints) {
+    once.set(JSON.stringify([path, method]), { method, path });
+  }
+  return [...once.values()].sort(compareEndpoints);
+}
+
+/** By path, then by method, each compared by code unit. */
+function compareEndpoints(a: CalledEndpoint, b: CalledEndpoint): number {
+  return compareText(a.path, b.path) || compareText(a.method, b.method);
 }
 
 /** Code-unit order: `localeCompare` depends on the machine's locale. */

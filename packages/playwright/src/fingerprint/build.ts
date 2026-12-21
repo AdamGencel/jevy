@@ -4,6 +4,7 @@ import {
   FINGERPRINTS_VERSION,
   FingerprintError,
   sortedElements,
+  sortedEndpoints,
   validateFingerprint,
 } from "./schema.js";
 import type {
@@ -43,8 +44,8 @@ export interface FingerprintAttempt {
  * replaces the attempt before it. A test whose last attempt recorded
  * nothing is left out, since nothing is known about what it did. A test
  * that ran several times under one name (`--repeat-each`) is listed once,
- * with every page any of its runs visited and every element any of them
- * used.
+ * with every page any of its runs visited, every element any of them used
+ * and every endpoint any of them called.
  */
 export function buildFingerprints(
   attempts: readonly FingerprintAttempt[],
@@ -60,13 +61,14 @@ export function buildFingerprints(
 }
 
 /**
- * One entry for two runs of one test: the pages and the elements of both,
- * each once and in order.
+ * One entry for two runs of one test: the pages, the elements and the
+ * endpoints of both, each once and in order.
  */
 function merged(a: FingerprintedTest, b: FingerprintedTest): FingerprintedTest {
   const pages = [...new Set([...a.pages, ...b.pages])].sort(compareText);
   const elements = sortedElements([...a.elements, ...b.elements]);
-  return { ...a, pages, elements };
+  const endpoints = sortedEndpoints([...a.endpoints, ...b.endpoints]);
+  return { ...a, pages, elements, endpoints };
 }
 
 /** Two-space JSON with a final newline: diffable, and stable byte for byte. */
@@ -110,10 +112,9 @@ function fingerprinted(
     throw new FingerprintError(`${checked}: a test's project must be a string`);
   }
   try {
-    const { pages, elements } = validateFingerprint(attempt.fingerprint);
-    return [
-      { spec: checked, project, test: checkedTitles(test), pages, elements },
-    ];
+    const fingerprint = validateFingerprint(attempt.fingerprint);
+    const titles = checkedTitles(test);
+    return [{ spec: checked, project, test: titles, ...fingerprint }];
   } catch (error) {
     if (!(error instanceof FingerprintError)) throw error;
     throw new FingerprintError(`${checked}: ${error.message}`);

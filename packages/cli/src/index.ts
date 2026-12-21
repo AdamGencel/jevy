@@ -63,7 +63,9 @@ export {
 export { CoverageError, CoverageUsageError } from "./coverage-view/errors.js";
 export {
   parseFingerprints,
+  type CalledEndpoint,
   type FingerprintedTest,
+  type TestCalls,
   type TestPages,
   type UsedElement,
 } from "./coverage-view/fingerprints.js";
@@ -71,7 +73,9 @@ export {
   buildCoverage,
   formatCoverage,
   type CoverageView,
+  type CoveredEndpoint,
   type CoveredPage,
+  type EndpointCaller,
 } from "./coverage-view/view.js";
 export {
   mapApp,

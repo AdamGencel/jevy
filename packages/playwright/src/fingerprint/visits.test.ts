@@ -123,6 +123,21 @@ describe("the pages a test visited", () => {
     expect(redactPath("/reset/abc", failing)).toBe("/[REDACTED]");
   });
 
+  it("writes no part of a path too long to be a route", () => {
+    // Redaction's cost grows with the square of a part's length: 60,000
+    // dotted letters took half a minute, at the end of the test that asked.
+    const long = `/files/${"a.".repeat(30_000)}`;
+    const started = Date.now();
+    expect(redactPath(long)).toBe("/[REDACTED]");
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("keeps a path of the longest length it reads", () => {
+    const path = `/${"a".repeat(2_047)}`;
+    expect(redactPath(path)).toBe(path);
+    expect(redactPath(`${path}b`)).toBe("/[REDACTED]");
+  });
+
   it("lets an error that is not redaction's through", () => {
     const broken = (): string => {
       throw new TypeError("a defect");
@@ -149,7 +164,11 @@ describe("the pages a test visited", () => {
       `${APP}/a@b.co/c@d.io`,
     ];
     expect(() =>
-      serialiseFingerprint({ pages: pagesOf(urls, APP), elements: [] }),
+      serialiseFingerprint({
+        pages: pagesOf(urls, APP),
+        elements: [],
+        endpoints: [],
+      }),
     ).not.toThrow();
     expect(pagesOf(urls, APP).length).toBeGreaterThan(10);
   });

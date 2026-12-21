@@ -7,12 +7,12 @@ import type {
 } from "../map/app-router.js";
 import { counted, leftOutLines, routeLine } from "../map/format.js";
 import { routeKey, routeMatcher } from "../map/match.js";
-import type { TestPages } from "./fingerprints.js";
+import type { TestCalls, TestPages } from "./fingerprints.js";
 
 /**
  * The coverage view: the app map joined with the test fingerprints
- * (DESIGN.md §8.2). It reports and judges nothing: a page no test visits is
- * listed, and the command still exits 0.
+ * (DESIGN.md §8.2). It reports and judges nothing: a page no test visits
+ * and an endpoint no test calls are listed, and the command still exits 0.
  */
 
 /** One page of the map and the tests that visit it. */
@@ -21,13 +21,23 @@ export interface CoveredPage extends MappedPage {
   readonly tests: readonly TestPages[];
 }
 
+/** One test that calls an endpoint, and how. */
+export interface EndpointCaller {
+  readonly test: TestCalls;
+  /** The methods it called the endpoint with, each once, in code-unit order. */
+  readonly methods: readonly string[];
+}
+
+/** One API endpoint of the map and the tests whose pages call it. */
+export interface CoveredEndpoint extends MappedEndpoint {
+  /** By `spec`, `test` and `project`, in code-unit order; empty when uncovered. */
+  readonly callers: readonly EndpointCaller[];
+}
+
 export interface CoverageView {
   readonly pages: readonly CoveredPage[];
-  /**
-   * The API endpoints of the map. They carry no tests: a fingerprint does
-   * not record the endpoints a test calls yet.
-   */
-  readonly endpoints: readonly MappedEndpoint[];
+  /** The API endpoints of the map, each with the tests that call it. */
+  readonly endpoints: readonly CoveredEndpoint[];
   /** Files the map could not give a route (see `AppMap.unmapped`). */
   readonly unmapped: readonly UnmappedFile[];
   /** Linked directories the map did not walk into (see `AppMap.links`). */
@@ -46,14 +56,20 @@ export interface CoverageView {
  *
  * A visited path goes under the one route that serves it (`routeMatcher`):
  * `/orders/42` under `/orders/[id]`. The endpoints take part in that choice
- * and are given no tests: a test that opens `/api/health` in the browser
+ * and are given no visits: a test that opens `/api/health` in the browser
  * has not visited the page of a catch-all route beside it. So does the
  * route of a file the map does not list, such as a page in a parallel
  * route; where a listed page has the same route, the visit is the page's.
+ *
+ * A called path goes under the endpoint that serves it by the same choice:
+ * `DELETE /api/orders/42` under `/api/orders/[id]`. A fingerprint lists the
+ * request for every page the browser loaded among its endpoints; that one
+ * is served by a page's route and is put under no endpoint. A visit alone
+ * is not a call: only what the fingerprint lists as an endpoint counts.
  */
 export function buildCoverage(
   map: AppMap,
-  tests: readonly TestPages[],
+  tests: readonly TestCalls[],
 ): CoverageView {
   const serving = routeMatcher([
     ...map.pages.map((page) => page.route),
@@ -78,16 +94,58 @@ export function buildCoverage(
     ...page,
     tests: [...(visitors.get(routeKey(page.route)) ?? [])].sort(compareTests),
   }));
+  const calls = callsByRoute(tests, serving);
+  const endpoints = map.endpoints.map((endpoint) => ({
+    ...endpoint,
+    callers: callersOf(calls.get(routeKey(endpoint.route))),
+  }));
   return {
     pages,
-    endpoints: [...map.endpoints],
+    endpoints,
     unmapped: [...map.unmapped],
     links: [...map.links],
     recorded: tests.length,
   };
 }
 
-/** Human output: one block per page, one line per test. */
+/** For each route's key, the tests that called it and each one's methods. */
+type Calls = Map<string, Map<TestCalls, Set<string>>>;
+
+function callsByRoute(
+  tests: readonly TestCalls[],
+  serving: (path: string) => string | undefined,
+): Calls {
+  const calls: Calls = new Map();
+  for (const test of tests) {
+    for (const { method, path } of test.endpoints) {
+      const route = serving(path);
+      if (route === undefined) continue;
+      const key = routeKey(route);
+      const byTest = calls.get(key) ?? new Map<TestCalls, Set<string>>();
+      const methods = byTest.get(test) ?? new Set<string>();
+      methods.add(method);
+      byTest.set(test, methods);
+      calls.set(key, byTest);
+    }
+  }
+  return calls;
+}
+
+function callersOf(
+  byTest: ReadonlyMap<TestCalls, ReadonlySet<string>> | undefined,
+): readonly EndpointCaller[] {
+  return [...(byTest ?? [])]
+    .map(([test, methods]) => ({
+      test,
+      methods: [...methods].sort(compareText),
+    }))
+    .sort((a, b) => compareTests(a.test, b.test));
+}
+
+/**
+ * Human output: one block per page, one line per test; then the API
+ * endpoints, each with one line per test that calls it.
+ */
 export function formatCoverage(view: CoverageView): string {
   const lines = [`jevy coverage: ${headline(view)}`];
   for (const page of view.pages) {
@@ -104,21 +162,29 @@ export function formatCoverage(view: CoverageView): string {
 }
 
 /**
- * The endpoints are listed so the view shows the whole map. They are not
- * called covered or uncovered: nothing records which tests call them yet.
+ * The endpoints, each with its callers below it. A caller's line starts
+ * with the methods it used: the map reads no file, so it cannot say which
+ * methods an endpoint answers, and the line says which a test tried. A
+ * method is capital letters (`parseFingerprints`), so it needs no escaping.
  */
 function endpointLines(
-  endpoints: readonly MappedEndpoint[],
+  endpoints: readonly CoveredEndpoint[],
 ): readonly string[] {
   if (endpoints.length === 0) return [];
-  const callers =
-    endpoints.length === 1
-      ? "the tests that call it are"
-      : "the tests that call them are";
+  const called = endpoints.filter((one) => one.callers.length > 0).length;
+  const verb = endpoints.length === 1 ? "is" : "are";
   return [
     "",
-    `API endpoints: ${String(endpoints.length)}, and ${callers} not recorded yet`,
-    ...endpoints.map((endpoint) => `  ${routeLine(endpoint)}`),
+    `API endpoints: ${String(called)} of ${String(endpoints.length)} ${verb} called by a test`,
+    ...endpoints.flatMap((endpoint) => [
+      `  ${routeLine(endpoint)}`,
+      ...(endpoint.callers.length === 0
+        ? ["    uncovered: no test calls this endpoint"]
+        : endpoint.callers.map(
+            ({ test, methods }) =>
+              `    ${methods.join(", ")}  ${printable(testLabel(test))}`,
+          )),
+    ]),
   ];
 }
 

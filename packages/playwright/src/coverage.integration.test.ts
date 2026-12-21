@@ -8,7 +8,11 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { JevyFingerprints, UsedElement } from "./fingerprint/schema.js";
+import type {
+  CalledEndpoint,
+  JevyFingerprints,
+  UsedElement,
+} from "./fingerprint/schema.js";
 
 /**
  * The app map and the coverage view of roadmap step 5, end to end: the real
@@ -31,10 +35,14 @@ const JEVY = join(PACKAGE, "..", "cli", "dist", "bin.js");
 
 const RUN_TIMEOUT = 120_000;
 
+/** What the orders page sends in a query string. */
+const TOKEN = "s3cret-token-value";
+
 /**
  * What the app serves, by path. `/pricing` and `/cart` exist and no test
  * visits them. `/orders/42` and `/docs/guides/install` have no page file of
  * their own: a dynamic segment and a catch-all segment serve them.
+ * `/orders` fetches its list from the API endpoint `/api/orders`.
  */
 const PAGES: Readonly<Record<string, string>> = {
   // The link carries a query string and a fragment: neither is part of a page.
@@ -48,20 +56,39 @@ const PAGES: Readonly<Record<string, string>> = {
     `<button type="button" onclick="document.querySelector('output').textContent = 'Saved'">Save note</button>` +
     "<output></output>",
   "/docs/guides/install": "<h1>Install</h1>",
+  // The query string carries a token: it must reach no file.
+  "/orders": `<h1>Orders</h1><ul></ul><script>
+    fetch("/api/orders?token=${TOKEN}")
+      .then((response) => response.json())
+      .then((orders) => {
+        for (const order of orders) {
+          const item = document.createElement("li");
+          item.textContent = order;
+          document.querySelector("ul").append(item);
+        }
+      });
+  </script>`,
+};
+
+/** What the app's API endpoints answer, by path. Nothing asks for an order. */
+const API: Readonly<Record<string, string>> = {
+  "/api/orders": '["Order 42"]',
 };
 
 /** What `jevy map` prints for the fixture app, byte for byte. */
-const MAP = `jevy map: 6 pages and 1 API endpoint
+const MAP = `jevy map: 7 pages and 2 API endpoints
 
 Pages
   /  (app/page.tsx)
   /about  (app/about/page.tsx)
   /cart  (app/(shop)/cart/page.tsx)
   /docs/[...slug]  (app/docs/[...slug]/page.tsx)
+  /orders  (app/orders/page.tsx)
   /orders/[id]  (app/orders/[id]/page.tsx)
   /pricing  (app/pricing/page.tsx)
 
 API endpoints
+  /api/orders  (app/api/orders/route.ts)
   /api/orders/[id]  (app/api/orders/[id]/route.ts)
 
 Not mapped: 1 file
@@ -123,6 +150,12 @@ function exec(
 async function serve(): Promise<string> {
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://app.invalid").pathname;
+    const answer = Object.hasOwn(API, path) ? API[path] : undefined;
+    if (answer !== undefined) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(answer);
+      return;
+    }
     const body = Object.hasOwn(PAGES, path) ? PAGES[path] : undefined;
     if (body === undefined) {
       response.writeHead(404).end();
@@ -167,6 +200,15 @@ function elementsOf(
 ): readonly UsedElement[] | undefined {
   const { tests } = JSON.parse(fingerprints) as JevyFingerprints;
   return tests.find((one) => one.test.at(-1) === title)?.elements;
+}
+
+/** The endpoints in one test's fingerprint, by the test's title. */
+function endpointsOf(
+  fingerprints: string,
+  title: string,
+): readonly CalledEndpoint[] | undefined {
+  const { tests } = JSON.parse(fingerprints) as JevyFingerprints;
+  return tests.find((one) => one.test.at(-1) === title)?.endpoints;
 }
 
 /**
@@ -223,6 +265,7 @@ describe("jevy coverage, after the fixture app's tests", () => {
       "/about",
       "/cart",
       "/docs/[...slug]",
+      "/orders",
       "/orders/[id]",
       "/pricing",
     ]);
@@ -251,6 +294,22 @@ describe("jevy coverage, after the fixture app's tests", () => {
     );
   });
 
+  it("lists a test under the API endpoint its page calls, with the method", () => {
+    const stdout = passes[0]?.coverage.stdout ?? "";
+    expect(stdout).toContain("\nAPI endpoints: 1 of 2 are called by a test\n");
+    expect(stdout).toContain(
+      "\n  /api/orders  (app/api/orders/route.ts)\n" +
+        "    GET  tests/orders.spec.ts › the orders list comes from the API [chromium]\n",
+    );
+  });
+
+  it("lists an API endpoint no test calls as uncovered", () => {
+    expect(passes[0]?.coverage.stdout).toContain(
+      "\n  /api/orders/[id]  (app/api/orders/[id]/route.ts)\n" +
+        "    uncovered: no test calls this endpoint\n",
+    );
+  });
+
   it("lists both tests under a page two tests visit", () => {
     const pages = byRoute(passes[0]?.coverage.stdout ?? "");
     expect(pages.get("/")).toEqual([
@@ -272,7 +331,7 @@ describe("jevy coverage, after the fixture app's tests", () => {
       "uncovered: no test visits this page",
     ]);
     expect(stdout.split("\n")[0]).toBe(
-      "jevy coverage: 4 of 6 pages are visited by a test (the last run recorded 5 tests)",
+      "jevy coverage: 5 of 7 pages are visited by a test (the last run recorded 6 tests)",
     );
   });
 
@@ -321,6 +380,39 @@ describe("the elements in a fingerprint, after the fixture app's tests", () => {
   it("writes the same elements on a second run", () => {
     const [first, second] = passes;
     expect(first?.fingerprints).toContain('"elements"');
+    expect(second?.fingerprints).toBe(first?.fingerprints);
+  });
+});
+
+describe("the endpoints in a fingerprint, after the fixture app's tests", () => {
+  it("lists the endpoint a test's page fetches, with its method", () => {
+    const fingerprints = passes[0]?.fingerprints ?? "";
+    expect(
+      endpointsOf(fingerprints, "the orders list comes from the API"),
+    ).toEqual([
+      { method: "GET", path: "/api/orders" },
+      // The page itself: the browser asked the app for it.
+      { method: "GET", path: "/orders" },
+    ]);
+  });
+
+  it("lists only the page for a test whose page calls nothing", () => {
+    const fingerprints = passes[0]?.fingerprints ?? "";
+    expect(endpointsOf(fingerprints, "an order has its own page")).toEqual([
+      { method: "GET", path: "/orders/42" },
+    ]);
+  });
+
+  it("holds no query string, and so not the token in one", () => {
+    const fingerprints = passes[0]?.fingerprints ?? "";
+    expect(fingerprints).toContain('"/api/orders"');
+    expect(fingerprints).not.toContain(TOKEN);
+    expect(fingerprints).not.toContain("?");
+  });
+
+  it("writes the same endpoints on a second run", () => {
+    const [first, second] = passes;
+    expect(first?.fingerprints).toContain('"endpoints"');
     expect(second?.fingerprints).toBe(first?.fingerprints);
   });
 });
