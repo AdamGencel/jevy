@@ -8,5 +8,29 @@
       "Bash(git -C * push *)",
       "Bash(gh pr merge *)"
     ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "(: \"${CLAUDE_PROJECT_DIR:?}\") && cd \"$CLAUDE_PROJECT_DIR\" && node packages/cli/dist/bin.js hook session-start",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "(: \"${CLAUDE_PROJECT_DIR:?}\") && cd \"$CLAUDE_PROJECT_DIR\" && { [ -f packages/cli/dist/bin.js ] || { echo \"The stop hook runs the built CLI. Run: pnpm install && pnpm build\" >&2; false; }; } && node packages/cli/dist/bin.js hook stop || exit 2",
+            "timeout": 1800
+          }
+        ]
+      }
+    ]
   }
 }
