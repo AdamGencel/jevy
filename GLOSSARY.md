@@ -133,6 +133,9 @@ _Avoid_: hook alone, where a git hook or a test hook could be meant
 **Checks**:
 The project's own commands, such as lint, typecheck and tests, that the stop hook runs before an agent may finish.
 
+**Check script**:
+A `package.json` script that runs one of the checks, such as `test`, `lint` or `typecheck`. The guard compares these scripts and no others.
+
 **Approval**:
 A person's sign-off that Jevy honours: on a decision record today; on a plan line and a healer's fix later.
 

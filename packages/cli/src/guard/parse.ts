@@ -1,13 +1,24 @@
 import ts from "typescript";
 import {
+  ANNOTATIONS,
+  FILE_NAMES,
+  annotationCall,
+  expectedStatusMarker,
+  namesWithin,
+  type AnnotationNames,
+  type Callback,
+} from "./annotations.js";
+import {
   isFunctionLike,
   lineOf,
   literalText,
   normaliseCode,
   parseSource,
+  propertyName,
   stringValue,
   unwrap,
 } from "./source.js";
+import { readTestApi, type TestApi } from "./test-api.js";
 import {
   NO_SCOPE,
   constantOutcome,
@@ -106,6 +117,8 @@ export interface ParsedTestFile {
   readonly tests: readonly ParsedTest[];
   /** Assertions outside any test: hooks and helper functions in the file. */
   readonly looseAssertions: readonly ParsedAssertion[];
+  /** Where the file's `test` and `expect` come from; see `test-api.ts`. */
+  readonly api: TestApi;
 }
 
 export type TestFileParse =
@@ -148,6 +161,10 @@ interface TestBuilder {
 interface Context {
   readonly scope: Scope;
   readonly test: TestBuilder | null;
+  /** The names a skip can be called through here; see `annotations.ts`. */
+  readonly names: AnnotationNames;
+  /** The function a test or hook runs, when the walk is about to enter it. */
+  readonly callback: ts.Node | null;
 }
 
 type CallInfo =
@@ -212,12 +229,8 @@ const MODIFIERS: ReadonlyMap<string, MarkerName | null> = new Map([
   ["parallel", null],
 ]);
 
-/** Members that, called with no test function, annotate the enclosing test or block. */
-const ANNOTATIONS: ReadonlyMap<string, MarkerName> = new Map([
-  ["skip", "skip"],
-  ["fixme", "skip"],
-  ["fail", "fail"],
-]);
+/** Calls that run a function around tests, on `test` or as a global. */
+const HOOKS = new Set(["beforeEach", "afterEach", "beforeAll", "afterAll"]);
 
 const CHAIN_WORDS = new Set(["not", "resolves", "rejects"]);
 
@@ -230,23 +243,34 @@ function tableText(
     .join(", ");
 }
 
-/** Read `test.describe.skip`, `it.each(table)`, `test.each\`...\`` and so on. */
+/**
+ * Read `test.describe.skip`, `it.each(table)`, `test.each\`...\`` and so on.
+ * `test["skip"]`, `(test.skip)` and `test.skip!` are `test.skip`.
+ */
 function readChain(
   callee: ts.Expression,
   sourceFile: ts.SourceFile,
 ): Chain | null {
   const members: string[] = [];
   let cases: string | null = null;
-  let node: ts.Expression = callee;
+  let node: ts.Expression = unwrap(callee);
   for (;;) {
+    node = unwrap(node);
     if (ts.isIdentifier(node)) {
       return { root: node.text, members: members.reverse(), cases };
     }
     if (ts.isPropertyAccessExpression(node)) {
       members.push(node.name.text);
       node = node.expression;
+    } else if (ts.isElementAccessExpression(node)) {
+      const member = stringValue(node.argumentExpression);
+      if (member === null) {
+        return null;
+      }
+      members.push(member);
+      node = node.expression;
     } else if (ts.isCallExpression(node)) {
-      const inner = node.expression;
+      const inner = unwrap(node.expression);
       if (ts.isPropertyAccessExpression(inner) && inner.name.text === "each") {
         cases = tableText(node.arguments, sourceFile);
       }
@@ -277,19 +301,58 @@ function markersOf(
   return markers;
 }
 
+/** Vitest's test options: `it("t", { skip: true }, fn)`. */
+const OPTION_MARKERS: ReadonlyMap<string, MarkerName> = new Map([
+  ["skip", "skip"],
+  ["todo", "skip"],
+  ["only", "only"],
+  ["fails", "fail"],
+]);
+
+/**
+ * The markers an options object among a call's arguments sets. An option
+ * written `false` sets none; one the guard cannot read (`skip: isCI`) can
+ * stop the test, so it counts, as `skipIf` does.
+ */
+function optionMarkers(args: readonly ts.Expression[]): MarkerName[] {
+  const out: MarkerName[] = [];
+  for (const arg of args.slice(1)) {
+    const node = unwrap(arg);
+    if (!ts.isObjectLiteralExpression(node)) {
+      continue;
+    }
+    for (const property of node.properties) {
+      const name =
+        ts.isPropertyAssignment(property) ||
+        ts.isShorthandPropertyAssignment(property)
+          ? propertyName(property.name)
+          : null;
+      const marker = name === null ? undefined : OPTION_MARKERS.get(name);
+      const off =
+        ts.isPropertyAssignment(property) &&
+        literalText(property.initializer) === "false";
+      if (marker !== undefined && !off) {
+        out.push(marker);
+      }
+    }
+  }
+  return out;
+}
+
 function classifyDescribe(
   call: ts.CallExpression,
   rootMarker: MarkerName | null,
   members: readonly string[],
   cases: string | null,
 ): CallInfo | null {
-  const markers = markersOf(rootMarker, members);
+  const named = markersOf(rootMarker, members);
   const fnIndex = call.arguments.findIndex((arg) => isFunctionLike(arg));
   const fn = call.arguments[fnIndex];
-  if (markers === null || fn === undefined) {
+  if (named === null || fn === undefined) {
     return null;
   }
   const title = fnIndex === 0 ? undefined : call.arguments[0];
+  const markers = [...named, ...optionMarkers(call.arguments)];
   return { type: "describe", title, fn, markers, cases };
 }
 
@@ -303,11 +366,13 @@ function classifyTest(
   const hasFn = rest.some((arg) => isFunctionLike(arg));
   const only = chain.members.length === 1 ? chain.members[0] : undefined;
   const annotation = only === undefined ? undefined : ANNOTATIONS.get(only);
+  const callee = unwrap(call.expression);
   if (
     rootMarker === null &&
     annotation !== undefined &&
     !hasFn &&
-    call.expression.kind === ts.SyntaxKind.PropertyAccessExpression
+    (ts.isPropertyAccessExpression(callee) ||
+      ts.isElementAccessExpression(callee))
   ) {
     // Playwright's `test.skip()`, `test.skip(condition, reason)` and
     // `test.fail()` inside a test or describe body.
@@ -323,15 +388,16 @@ function classifyTest(
     // in the source but never run, so it counts as a skip on the test.
     return { type: "annotation", marker: "skip" };
   }
-  const markers = markersOf(rootMarker, chain.members);
+  const named = markersOf(rootMarker, chain.members);
   const title = args[0];
-  if (markers === null || title === undefined || isFunctionLike(title)) {
+  if (named === null || title === undefined || isFunctionLike(title)) {
     return null;
   }
   const fn = [...rest].reverse().find((arg) => isFunctionLike(arg));
   if (fn === undefined && !chain.members.includes("todo")) {
     return null;
   }
+  const markers = [...named, ...optionMarkers(args)];
   return {
     type: "test",
     root: chain.root,
@@ -374,10 +440,82 @@ interface AssertionChain extends AssertionParts {
   readonly soft: boolean;
 }
 
+/**
+ * True for a handler that surely lets a failure go: a function written
+ * here that never throws and calls nothing but `console`. A handler given
+ * by name (`done`, `report`) or one that calls something may fail the test
+ * itself, so it is not one.
+ */
+function isQuietHandler(handler: ts.Expression | undefined): boolean {
+  const fn = handler === undefined ? undefined : unwrap(handler);
+  if (
+    fn === undefined ||
+    !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))
+  ) {
+    return false;
+  }
+  let quiet = true;
+  const visit = (node: ts.Node): void => {
+    if (ts.isThrowStatement(node)) {
+      quiet = false;
+    } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const callee = unwrap(node.expression);
+      const onConsole =
+        ts.isPropertyAccessExpression(callee) &&
+        ts.isIdentifier(callee.expression) &&
+        callee.expression.text === "console";
+      quiet = quiet && onConsole;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(fn.body);
+  return quiet;
+}
+
+/**
+ * True when what follows an assertion throws its failure away:
+ * `expect(x).toBe(1).catch(() => {})`, `.then(ok, () => {})`, also after a
+ * `.then(ok)` or `.finally(f)` and through parentheses. Such an assertion
+ * cannot fail the test, so it is not read as one.
+ */
+function isSwallowed(call: ts.CallExpression): boolean {
+  let node: ts.Node = call;
+  for (;;) {
+    while (
+      ts.isParenthesizedExpression(node.parent) ||
+      ts.isNonNullExpression(node.parent)
+    ) {
+      node = node.parent;
+    }
+    const access = node.parent;
+    if (
+      !ts.isPropertyAccessExpression(access) ||
+      access.expression !== node ||
+      !ts.isCallExpression(access.parent) ||
+      access.parent.expression !== access
+    ) {
+      return false;
+    }
+    const args = access.parent.arguments;
+    const name = access.name.text;
+    if (name !== "catch" && name !== "then" && name !== "finally") {
+      return false;
+    }
+    if (
+      isQuietHandler(
+        name === "catch" ? args[0] : name === "then" ? args[1] : undefined,
+      )
+    ) {
+      return true;
+    }
+    node = access.parent;
+  }
+}
+
 /** Read `expect(x)[.not|.resolves|.rejects]*.matcher(args)` and its soft and poll forms. */
 function readChainParts(call: ts.CallExpression): AssertionChain | null {
   const callee = call.expression;
-  if (!ts.isPropertyAccessExpression(callee)) {
+  if (!ts.isPropertyAccessExpression(callee) || isSwallowed(call)) {
     return null;
   }
   const matcher = callee.name.text;
@@ -528,6 +666,72 @@ function emptyMarkers(): MutableMarkers {
   return { skip: 0, only: 0, fail: 0 };
 }
 
+/** The model of one test as the walk meets it, before its body is read. */
+function buildTest(
+  call: ts.CallExpression,
+  info: Extract<CallInfo, { type: "test" }>,
+  scope: Scope,
+  sourceFile: ts.SourceFile,
+  facts: FileFacts,
+): TestBuilder {
+  const title = titleOf(info.title, sourceFile);
+  const markers = emptyMarkers();
+  addMarkers(markers, info.markers);
+  const shape = { root: info.root, rows: info.cases !== null };
+  const reading =
+    info.fn === undefined ? null : readTestBody(info.fn, shape, facts);
+  return {
+    scope,
+    titlePath: [...scope.titlePath, title.text],
+    dynamic: scope.dynamic || title.dynamic,
+    line: lineOf(call, sourceFile),
+    body: info.fn === undefined ? null : normaliseCode(info.fn, sourceFile),
+    fingerprint:
+      info.fn === undefined ? null : formatFingerprint(info.fn, sourceFile),
+    cases: joinCases([...scopeCases(scope), info.cases]),
+    markers,
+    assertions: [],
+    evidence: reading?.evidence ?? null,
+    names: reading?.scope ?? NO_SCOPE,
+    reading,
+  };
+}
+
+/** The function a `test.beforeEach(fn)` or `beforeEach(fn)` call runs, if it is one. */
+function hookCallback(
+  call: ts.CallExpression,
+  sourceFile: ts.SourceFile,
+): ts.Node | null {
+  const chain = readChain(call.expression, sourceFile);
+  if (chain === null) {
+    return null;
+  }
+  const name =
+    chain.members.length === 0
+      ? chain.root
+      : chain.members.length === 1 && TEST_ROOTS.get(chain.root) === null
+        ? chain.members[0]
+        : undefined;
+  const fn = call.arguments.find((arg) => isFunctionLike(arg));
+  return name !== undefined && HOOKS.has(name) && fn !== undefined
+    ? unwrap(fn)
+    : null;
+}
+
+/**
+ * Whether `{ skip }` as a test's first parameter is Vitest's context: `test`
+ * and `it` are the framework's globals or come from `vitest`. From anywhere
+ * else it may be a Playwright fixture of that name.
+ */
+function hasVitestContext(facts: FileFacts): boolean {
+  return ["test", "it"].every((name) => {
+    const source = facts.imports.get(name);
+    return source === undefined
+      ? !facts.moduleNames.has(name)
+      : source === "vitest";
+  });
+}
+
 function walk(
   root: ts.SourceFile,
   sourceFile: ts.SourceFile,
@@ -543,7 +747,28 @@ function walk(
     markers: emptyMarkers(),
   };
 
-  const visit = (node: ts.Node, context: Context): void => {
+  const callback: Callback = { destructured: hasVitestContext(facts) };
+
+  const visit = (node: ts.Node, outer: Context): void => {
+    // Entering a function: the names a skip can be called through change.
+    const context: Context = ts.isFunctionLike(node)
+      ? {
+          ...outer,
+          names: namesWithin(
+            node,
+            outer.names,
+            node === outer.callback ? callback : null,
+          ),
+          callback: null,
+        }
+      : outer;
+    if (ts.isBinaryExpression(node)) {
+      const marker = expectedStatusMarker(node, context.names);
+      if (marker !== null) {
+        const target = context.test?.markers ?? context.scope.markers;
+        target[marker] += 1;
+      }
+    }
     if (ts.isCallExpression(node)) {
       const info = classify(node, sourceFile);
       if (info?.type === "describe") {
@@ -561,43 +786,33 @@ function walk(
           cases: info.cases,
           markers,
         };
-        visit(info.fn, { scope, test: null });
+        visit(info.fn, { ...context, scope, test: null, callback: null });
         return;
       }
       if (info?.type === "test") {
-        const title = titleOf(info.title, sourceFile);
-        const markers = emptyMarkers();
-        addMarkers(markers, info.markers);
-        const shape = { root: info.root, rows: info.cases !== null };
-        const reading =
-          info.fn === undefined ? null : readTestBody(info.fn, shape, facts);
-        const test: TestBuilder = {
-          scope: context.scope,
-          titlePath: [...context.scope.titlePath, title.text],
-          dynamic: context.scope.dynamic || title.dynamic,
-          line: lineOf(node, sourceFile),
-          body:
-            info.fn === undefined ? null : normaliseCode(info.fn, sourceFile),
-          fingerprint:
-            info.fn === undefined
-              ? null
-              : formatFingerprint(info.fn, sourceFile),
-          cases: joinCases([...scopeCases(context.scope), info.cases]),
-          markers,
-          assertions: [],
-          evidence: reading?.evidence ?? null,
-          names: reading?.scope ?? NO_SCOPE,
-          reading,
-        };
+        const test = buildTest(node, info, context.scope, sourceFile, facts);
         tests.push(test);
         if (info.fn !== undefined) {
-          visit(info.fn, { scope: context.scope, test });
+          // The parameters of a test with its own `.each` table are its rows.
+          const callback = info.cases === null ? unwrap(info.fn) : null;
+          visit(info.fn, { ...context, test, callback });
         }
         return;
       }
-      if (info?.type === "annotation") {
+      const marker =
+        info?.type === "annotation"
+          ? info.marker
+          : annotationCall(node, context.names);
+      if (marker !== null) {
         const target = context.test?.markers ?? context.scope.markers;
-        target[info.marker] += 1;
+        target[marker] += 1;
+      }
+      const hook = hookCallback(node, sourceFile);
+      if (hook !== null) {
+        ts.forEachChild(node, (child) => {
+          visit(child, { ...context, callback: hook });
+        });
+        return;
       }
       const assertion = readAssertion(
         node,
@@ -614,7 +829,12 @@ function walk(
     });
   };
 
-  visit(root, { scope: fileScope, test: null });
+  visit(root, {
+    scope: fileScope,
+    test: null,
+    names: namesWithin(root, FILE_NAMES, null),
+    callback: null,
+  });
   return { tests, loose };
 }
 
@@ -642,6 +862,7 @@ export function parseTestFile(text: string, path: string): TestFileParse {
         evidence: test.evidence,
       })),
       looseAssertions: loose,
+      api: readTestApi(sourceFile, facts.customMatchers),
     },
   };
 }

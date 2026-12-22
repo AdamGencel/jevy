@@ -24,6 +24,21 @@ describe("classifyPath", () => {
     ["jevy.config.json", null],
     ["playwright.config.ts", "playwright-config"],
     ["e2e/playwright.config.cjs", "playwright-config"],
+    ["vitest.config.ts", "vitest-config"],
+    ["packages/web/vitest.config.mjs", "vitest-config"],
+    ["vitest.config.json", null],
+    ["vitest.unit.config.ts", "vitest-config"],
+    ["vitest.workspace.ts", "vitest-config"],
+    ["playwright.ci.config.ts", "playwright-config"],
+    ["src/__snapshots__/a.test.ts.snap", "snapshot"],
+    ["tests/a.spec.ts-snapshots/home-chromium-darwin.png", "snapshot"],
+    ["tests/a.spec.ts-snapshots/aria.yml", "snapshot"],
+    ["node_modules/x/__snapshots__/a.snap", null],
+    ["docs/snapshots/readme.md", null],
+    ["package.json", "package-json"],
+    ["packages/web/package.json", "package-json"],
+    ["node_modules/x/package.json", null],
+    ["package.json5", null],
     [".jevy/decisions/checkout.spec.ts.jsonl", "decisions"],
     [".jevy/decisions/nested/x.jsonl", "decisions"],
     [".jevy/decisions/notes.txt", null],
@@ -139,6 +154,61 @@ describe("analyse", () => {
       ["a.spec.ts", "test-without-assertion"],
       ["b.spec.ts", "test-file-removed"],
       ["jevy.config.ts", "threshold-lowered"],
+    ]);
+  });
+
+  it("routes package.json and the test runners' configs to their comparisons", async () => {
+    const reader = memoryReader(
+      {
+        "package.json": '{ "scripts": { "test": "vitest run" } }',
+        "vitest.config.ts": 'export default { test: { include: ["src/**"] } };',
+        "playwright.config.ts":
+          'export default { projects: [{ name: "a" }, { name: "b" }] };',
+        "node_modules/x/package.json":
+          '{ "scripts": { "test": "vitest run" } }',
+      },
+      {
+        "package.json": '{ "scripts": { "test": "true" } }',
+        "vitest.config.ts": "export default { test: { include: [] } };",
+        "playwright.config.ts": 'export default { projects: [{ name: "a" }] };',
+        "node_modules/x/package.json": '{ "scripts": { "test": "true" } }',
+      },
+    );
+    const findings = await analyse(reader, { cacheDir: CACHE });
+    expect(findings.map((f) => [f.file, f.kind, f.severity])).toEqual([
+      ["package.json", "check-script-disabled", "weakening"],
+      ["playwright.config.ts", "project-removed", "weakening"],
+      ["vitest.config.ts", "config-changed", "review"],
+    ]);
+  });
+
+  it("reports a changed or deleted snapshot for review, without reading it", async () => {
+    const reader = memoryReader(
+      {
+        "src/__snapshots__/a.test.ts.snap": "exports[`a 1`] = `1`;",
+        "tests/a.spec.ts-snapshots/home.png": "old",
+      },
+      {
+        "src/__snapshots__/a.test.ts.snap": "exports[`a 1`] = `2`;",
+        "tests/a.spec.ts-snapshots/new.png": "new",
+      },
+    );
+    const findings = await analyse(reader, { cacheDir: CACHE });
+    expect(findings).toEqual([
+      {
+        kind: "snapshot-changed",
+        severity: "review",
+        file: "src/__snapshots__/a.test.ts.snap",
+        message:
+          "a stored snapshot changed; the tests that compare against it now accept the new value",
+      },
+      {
+        kind: "snapshot-changed",
+        severity: "review",
+        file: "tests/a.spec.ts-snapshots/home.png",
+        message:
+          "a stored snapshot was removed; a test that compares against it may write a new one and pass",
+      },
     ]);
   });
 
