@@ -24,4 +24,4 @@ The last ticket of a step holds no new behaviour. It:
 
 ## Worktrees
 
-Slices built side by side each get their own worktree under `.claude/worktrees/`. Git, ESLint and Prettier ignore that folder, so a worktree there stays out of the checks. Remove each worktree when its slice is merged.
+Slices built side by side each get their own worktree under `.claude/worktrees/`. Git, ESLint and Prettier ignore that folder, so a worktree there stays out of the checks. Run `pnpm install` and `pnpm build` in a new worktree first: the stop hook needs the built CLI. Remove each worktree when its slice is merged.
