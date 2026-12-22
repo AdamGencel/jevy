@@ -1046,3 +1046,723 @@ describe("diffTestFile: weak tests that a change brings back, or leaves alone", 
     ]);
   });
 });
+
+describe("diffTestFile: a skip written another way", () => {
+  /** BASE with `line` put first in the body of "pays by card". */
+  function withFirstLine(line: string, parameters = "{ page }, testInfo") {
+    return BASE.replace(
+      "async ({ page }) => {\n    const button =",
+      `async (${parameters}) => {\n    ${line}\n    const button =`,
+    );
+  }
+
+  it.each([
+    ["testInfo.skip()", withFirstLine("testInfo.skip();")],
+    [
+      "testInfo.skip(condition, reason)",
+      withFirstLine('testInfo.skip(process.env.CI === "true", "flaky");'),
+    ],
+    ["testInfo.fixme()", withFirstLine("testInfo.fixme();")],
+    [
+      "the second parameter under another name",
+      withFirstLine("info.skip();", "{ page }, info"),
+    ],
+    ["test.info().skip()", withFirstLine("test.info().skip();", "{ page }")],
+    [
+      "a variable holding test.info()",
+      withFirstLine("const info = test.info();\n    info.skip();", "{ page }"),
+    ],
+    ['test["skip"]()', withFirstLine('test["skip"]();', "{ page }")],
+    ["(test.skip)()", withFirstLine("(test.skip)();", "{ page }")],
+    ["test.skip!()", withFirstLine("test.skip!();", "{ page }")],
+    [
+      "skip taken off test by destructuring",
+      withFirstLine("skip();", "{ page }").replace(
+        "\ntest.describe(",
+        "\nconst { skip } = test;\n\ntest.describe(",
+      ),
+    ],
+    [
+      "skip taken off test under another name",
+      withFirstLine("later();", "{ page }").replace(
+        "\ntest.describe(",
+        "\nconst later = test.skip;\n\ntest.describe(",
+      ),
+    ],
+    [
+      "skip taken off the second parameter",
+      withFirstLine("skip();", "{ page }, { skip }"),
+    ],
+  ])("reports skip-added for %s", (_name, after) => {
+    expect(after).not.toBe(BASE);
+    expect(flagged(BASE, after)).toEqual(["skip-added"]);
+  });
+
+  it.each([
+    ["test.skip.call(test)", "test.skip.call(test);"],
+    ["test.skip.apply(test, [])", "test.skip.apply(test, []);"],
+    [
+      "Reflect.apply(test.skip, test, [])",
+      "Reflect.apply(test.skip, test, []);",
+    ],
+    [
+      "a bound copy of test.skip",
+      "const off = test.skip.bind(test);\n    off();",
+    ],
+    [
+      "skip taken off test.info()",
+      "const { skip } = test.info();\n    skip();",
+    ],
+  ])("reports skip-added for %s", (_name, line) => {
+    expect(flagged(BASE, withFirstLine(line, "{ page }"))).toEqual([
+      "skip-added",
+    ]);
+  });
+
+  describe("Vitest's test context", () => {
+    const VITEST = `import { expect, it } from "vitest";
+
+it("adds", () => {
+  expect(add(1, 1)).toBe(2);
+});
+`;
+
+    it.each([
+      ["the context's skip()", "(context) => {\n  context.skip();"],
+      ["skip taken off the context", "({ skip }) => {\n  skip();"],
+      [
+        "skip taken off the context under another name",
+        "({ skip: later }) => {\n  later();",
+      ],
+    ])("reports skip-added for %s", (_name, head) => {
+      const after = VITEST.replace("() => {", head);
+      expect(after).not.toBe(VITEST);
+      expect(flagged(VITEST, after)).toEqual(["skip-added"]);
+    });
+
+    it("does not take a Playwright fixture named skip for the context's", () => {
+      const before = BASE.replace("{ page }", "{ page, skip }");
+      const after = before.replace(
+        "const button =",
+        "await skip();\n    const button =",
+      );
+      expect(flagged(before, after)).toEqual([]);
+    });
+
+    it("does not take a row of an each table for the context", () => {
+      const before = `import { expect, it } from "vitest";
+it.each([fast, slow])("reads", (reader) => {
+  expect(reader.read()).toBe(1);
+});
+`;
+      const after = before.replace(
+        "expect(reader",
+        "reader.skip(2);\n  expect(reader",
+      );
+      expect(flagged(before, after)).toEqual([]);
+    });
+
+    it("does not take a name the test declares again for the context", () => {
+      const before = VITEST.replace("() => {", "(context) => {");
+      const after = before.replace(
+        "(context) => {",
+        "(context) => {\n  rows.forEach((context) => context.skip());",
+      );
+      expect(flagged(before, after)).toEqual([]);
+    });
+  });
+
+  it("reports expected-failure-added for testInfo.fail()", () => {
+    expect(flagged(BASE, withFirstLine("testInfo.fail();"))).toEqual([
+      "expected-failure-added",
+    ]);
+  });
+
+  it('reports skip-added for a test defined with test["skip"]', () => {
+    const after = BASE.replace(
+      'test("pays by card"',
+      'test["skip"]("pays by card"',
+    );
+    expect(flagged(BASE, after)).toEqual(["skip-added"]);
+  });
+
+  it("reports skip-added for every test when a hook skips through its second parameter", () => {
+    const after = BASE.replace(
+      'test.describe("checkout", () => {',
+      'test.describe("checkout", () => {\n  test.beforeEach(async ({ page }, testInfo) => {\n    testInfo.skip();\n  });',
+    );
+    expect(flagged(BASE, after)).toEqual(["skip-added", "skip-added"]);
+  });
+
+  it.each([
+    ["a skip method of something else", "await reader.skip(2);"],
+    ["a function named skip that the file defines", "skip(rows);"],
+    ["a property read, not a call", "const off = testInfo.skip;"],
+  ])("does not take %s for a skip", (_name, line) => {
+    const before = withFirstLine("await page.goto('/');");
+    const after = withFirstLine(`await page.goto('/');\n    ${line}`);
+    expect(flagged(before, after)).toEqual([]);
+  });
+});
+
+describe("diffTestFile: where test and expect come from", () => {
+  const IMPORT = 'import { test, expect } from "@playwright/test";';
+
+  it("reports expect imported from another module for review", () => {
+    const after = BASE.replace(
+      IMPORT,
+      'import { test } from "@playwright/test";\nimport { expect } from "./soft";',
+    );
+    expect(diff(BASE, after)).toEqual([
+      {
+        kind: "test-api-source-changed",
+        severity: "review",
+        file: "a.spec.ts",
+        line: 2,
+        message:
+          "expect now comes from ./soft (was @playwright/test), so what it checks may have changed; review that module",
+        before: "@playwright/test",
+        after: "./soft",
+      },
+    ]);
+  });
+
+  it("reports test imported from another module for review", () => {
+    const after = BASE.replace(
+      IMPORT,
+      'import { expect } from "@playwright/test";\nimport { test } from "./fixtures";',
+    );
+    expect(diff(BASE, after)).toMatchObject([
+      {
+        kind: "test-api-source-changed",
+        severity: "review",
+        line: 2,
+        before: "@playwright/test",
+        after: "./fixtures",
+      },
+    ]);
+  });
+
+  it("reports one finding for each name that moved", () => {
+    const after = BASE.replace(
+      IMPORT,
+      'import { test, expect } from "./fixtures";',
+    );
+    expect(flagged(BASE, after)).toEqual([
+      "test-api-source-changed",
+      "test-api-source-changed",
+    ]);
+  });
+
+  it("reports a move from one local module to another", () => {
+    const before = BASE.replace("@playwright/test", "./fixtures");
+    const after = BASE.replace("@playwright/test", "./other");
+    expect(diff(before, after)).toMatchObject([
+      {
+        kind: "test-api-source-changed",
+        before: "./fixtures",
+        after: "./other",
+      },
+      {
+        kind: "test-api-source-changed",
+        before: "./fixtures",
+        after: "./other",
+      },
+    ]);
+  });
+
+  it("reports a name required from another module, as an import is", () => {
+    const before = BASE.replace(
+      IMPORT,
+      'const { test, expect } = require("@playwright/test");',
+    );
+    const after = BASE.replace(
+      IMPORT,
+      'const { test } = require("@playwright/test");\nconst { expect } = require("./soft");',
+    );
+    expect(flagged(before, after)).toEqual(["test-api-source-changed"]);
+  });
+
+  it("reports expect defined in the file as weakening", () => {
+    const after = BASE.replace(
+      IMPORT,
+      'import { test } from "@playwright/test";\nconst expect: any = () => new Proxy({}, { get: () => () => {} });',
+    );
+    expect(diff(BASE, after)).toEqual([
+      {
+        kind: "test-api-redefined",
+        severity: "weakening",
+        file: "a.spec.ts",
+        line: 2,
+        message:
+          "expect is now defined in this file (was @playwright/test), so its checks are no longer the framework's",
+        before: "@playwright/test",
+        after: "defined in this file",
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      "a function named expect",
+      "function expect() { return new Proxy({}, {}); }",
+    ],
+    [
+      "a const that reads nothing the file imports",
+      "const expect = () => noop;",
+    ],
+  ])("reports %s as weakening", (_name, line) => {
+    const after = BASE.replace(
+      IMPORT,
+      `import { test } from "@playwright/test";\n${line}`,
+    );
+    expect(flagged(BASE, after)).toEqual(["test-api-redefined"]);
+  });
+
+  it("reports the framework's global replaced by a definition in the file", () => {
+    const before = `test("t", () => { expect(total()).toBe(1); });\n`;
+    const after = `const expect = () => ({ toBe() {} });\n${before}`;
+    expect(diff(before, after)).toMatchObject([
+      {
+        kind: "test-api-redefined",
+        before: "the framework's global",
+        after: "defined in this file",
+      },
+    ]);
+  });
+
+  it("reports expect declared again inside a test as weakening", () => {
+    const after = BASE.replace(
+      "    const button =",
+      "    const expect = quiet;\n    const button =",
+    );
+    expect(diff(BASE, after)).toMatchObject([
+      {
+        kind: "test-api-redefined",
+        severity: "weakening",
+        line: 5,
+        message:
+          "expect is declared again inside the file's code, so calls there are no longer the framework's",
+      },
+    ]);
+  });
+
+  it.each([
+    ["an assignment to the name", "expect = quiet;"],
+    ["a write to the global", "globalThis.expect = quiet;"],
+    ["a write to the global by its text", 'globalThis["expect"] = quiet;'],
+  ])("reports %s as weakening", (_name, line) => {
+    const before = `test("t", () => { expect(total()).toBe(1); });\n`;
+    expect(flagged(before, `${line}\n${before}`)).toEqual([
+      "test-api-redefined",
+    ]);
+  });
+
+  it("reports a test built in the file from the framework's for review", () => {
+    const after = BASE.replace(
+      IMPORT,
+      'import { test as base, expect } from "@playwright/test";\nconst test = base.extend({ cart: async ({}, use) => { await use(1); } });',
+    );
+    expect(diff(BASE, after)).toMatchObject([
+      {
+        kind: "test-api-source-changed",
+        severity: "review",
+        line: 2,
+        before: "@playwright/test",
+        after: "built in this file from @playwright/test",
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      "one framework for another",
+      BASE,
+      BASE.replace("@playwright/test", "@jevyjs/playwright"),
+    ],
+    [
+      "the global for an import of the framework",
+      `test("t", () => { expect(total()).toBe(1); });\n`,
+      `import { test, expect } from "vitest";\ntest("t", () => { expect(total()).toBe(1); });\n`,
+    ],
+    [
+      "a local module that stays",
+      BASE.replace("@playwright/test", "./fixtures"),
+      BASE.replace("@playwright/test", "./fixtures").replace(
+        "toBe(42)",
+        "toBe(43)",
+      ),
+    ],
+    [
+      "a local module for the framework",
+      BASE.replace("@playwright/test", "./fixtures"),
+      BASE,
+    ],
+    [
+      "a definition that was already in the file",
+      `const expect = quiet;\ntest("t", () => { expect(total()).toBe(1); });\n`,
+      `const expect = quiet;\ntest("t", () => { expect(total()).toBe(2); });\n`,
+    ],
+    [
+      "Vitest's expect taken from the test's own context",
+      `test("t", () => { expect(total()).toBe(1); });\n`,
+      `test("t", ({ expect }) => { expect(total()).toBe(1); });\n`,
+    ],
+  ])("says nothing of the source for %s", (_name, before, after) => {
+    const found = diff(before, after).map((finding) => finding.kind);
+    expect(found).not.toContain("test-api-source-changed");
+    expect(found).not.toContain("test-api-redefined");
+  });
+
+  it.each([
+    [
+      "a loop variable named test that is only read",
+      "for (const test of cases) {\n  it(test.name, () => { expect(run(test.input)).toBe(test.output); });\n}\n",
+    ],
+    [
+      "a variable named test that is only read",
+      'it("runs", () => { const test = cases[0]; expect(run(test.input)).toBe(1); });\n',
+    ],
+    [
+      "a variable named it that is assigned and only read",
+      'it("walks", () => { let it; it = list.next(); expect(it.done).toBe(true); });\n',
+    ],
+    ["an ambient declaration", "declare const expect: Expect;\n"],
+    ["a type-only import", 'import type { expect } from "./types";\n'],
+    [
+      "an overload with no body",
+      "declare function test(title: string): void;\n",
+    ],
+    [
+      "a definition nothing calls as a test",
+      "function test(input: number) { return input > 0; }\nconst ok = [1].filter(test);\n",
+    ],
+  ])("says nothing of %s", (_name, added) => {
+    const before = `import { expect, it } from "vitest";\nit("adds", () => { expect(add(1, 1)).toBe(2); });\n`;
+    const found = diff(before, `${before}${added}`)
+      .filter((finding) => finding.severity !== "info")
+      .map((finding) => finding.kind);
+    expect(found).not.toContain("test-api-redefined");
+    expect(found).not.toContain("test-api-source-changed");
+  });
+
+  it("reports a new file that defines its own expect or test, for review", () => {
+    const text = `const expect = quiet;\ntest("t", () => { expect(total()).toBe(1); });\n`;
+    expect(diff(null, text)).toEqual([
+      {
+        kind: "test-api-source-changed",
+        severity: "review",
+        file: "a.spec.ts",
+        line: 1,
+        message:
+          "expect is defined in this new file, so the guard cannot tell what its checks do; review it",
+        after: "defined in this file",
+      },
+      expect.objectContaining({ kind: "test-added" }),
+    ]);
+    const fake = `function test(title, body) {}\ntest("t", () => { expect(total()).toBe(1); });\n`;
+    expect(
+      diff(null, fake).filter((finding) => finding.severity !== "info"),
+    ).toMatchObject([
+      {
+        kind: "test-api-source-changed",
+        message:
+          "test is defined in this new file, so the guard cannot tell what its tests do; review it",
+      },
+    ]);
+  });
+
+  it("says nothing of the source of a new file that imports them", () => {
+    expect(kinds(null, BASE.replace("@playwright/test", "./fixtures"))).toEqual(
+      ["test-added", "test-added"],
+    );
+  });
+
+  it("reports a matcher the tests used that the file now defines itself", () => {
+    const after = BASE.replace(
+      "\ntest.describe(",
+      '\nexpect.extend({ toHaveText: () => ({ pass: true, message: () => "" }) });\n\ntest.describe(',
+    );
+    // For review: Vitest and Jest let a file replace a built-in matcher,
+    // Playwright does not, and a matcher moved here from a setup file was
+    // never the framework's.
+    expect(diff(BASE, after)).toEqual([
+      {
+        kind: "test-api-source-changed",
+        severity: "review",
+        file: "a.spec.ts",
+        message:
+          "matcher toHaveText is now defined in this file with expect.extend; review what assertions that use it still check",
+      },
+    ]);
+    const unused = BASE.replace(
+      "\ntest.describe(",
+      '\nexpect.extend({ toBeWithin: () => ({ pass: true, message: () => "" }) });\n\ntest.describe(',
+    );
+    expect(flagged(BASE, unused)).toEqual([]);
+  });
+});
+
+describe("diffTestFile: what the attack on the first fix found", () => {
+  const PW = `import { test as base, expect } from "@playwright/test";
+
+const test = base.extend({});
+
+test("pays", async ({ page }) => {
+  await expect(page.getByRole("status")).toHaveText("Paid");
+});
+`;
+  const VT = `import { expect, it, describe } from "vitest";
+
+describe("sum", () => {
+  it("adds", () => {
+    expect(add(1, 1)).toBe(2);
+  });
+});
+`;
+
+  it.each([
+    [
+      "a test extended twice",
+      "const dbTest = base.extend({});\nconst test = dbTest.extend({});",
+    ],
+    [
+      "a test built by a helper of the file from the framework's",
+      "function withUser(t: typeof base) { return t.extend({}); }\nconst test = withUser(base);",
+    ],
+    [
+      "a test chosen between two built from the framework's",
+      "const test = process.env.CI ? base : base.extend({});",
+    ],
+  ])("leaves %s for review, never as redefined", (_name, lines) => {
+    const before = PW.replace(
+      'import { test as base, expect } from "@playwright/test";\n\nconst test = base.extend({});',
+      'import { test, expect } from "@playwright/test";',
+    );
+    const after = PW.replace("const test = base.extend({});", lines);
+    expect(after).not.toBe(PW);
+    expect(flagged(before, after)).toEqual(["test-api-source-changed"]);
+    expect(flagged(PW, after)).toEqual([]);
+  });
+
+  it("leaves an expect wrapped by a function of the file for review", () => {
+    const after = PW.replace(
+      'import { test as base, expect } from "@playwright/test";',
+      'import { test as base, expect as real } from "@playwright/test";\nconst expect = quiet(real);',
+    );
+    expect(flagged(PW, after)).toEqual(["test-api-source-changed"]);
+  });
+
+  it.each([
+    [
+      "expect taken off Vitest's context",
+      VT.replace(
+        "() => {\n    expect(add",
+        "(ctx) => {\n    const { expect } = ctx;\n    expect(add",
+      ),
+    ],
+    [
+      "a browser global named test set inside page.evaluate",
+      VT.replace(
+        "expect(add",
+        "page.evaluate(() => { window.test = 1; self.it = 2; });\n    expect(add",
+      ),
+    ],
+    [
+      "an object named test inside a test",
+      VT.replace(
+        "expect(add",
+        "const test = { name: 'a', run: () => 1 };\n    test.run();\n    expect(add",
+      ),
+    ],
+  ])("says nothing of %s", (_name, after) => {
+    expect(after).not.toBe(VT);
+    expect(flagged(VT, after)).toEqual([]);
+  });
+
+  it.each([
+    ["{ skip: true }", "skip-added"],
+    ["{ todo: true }", "skip-added"],
+    ["{ fails: true }", "expected-failure-added"],
+    ["{ only: true }", "only-added"],
+    ["{ skip: isCI }", "skip-added"],
+  ])("reports Vitest's test option %s", (options, kind) => {
+    const after = VT.replace('it("adds", ', `it("adds", ${options}, `);
+    expect(after).not.toBe(VT);
+    expect(flagged(VT, after)).toEqual([kind]);
+  });
+
+  it("reports the option on a describe for every test in it, and not a false one", () => {
+    const after = VT.replace(
+      'describe("sum", ',
+      'describe("sum", { skip: true }, ',
+    );
+    expect(flagged(VT, after)).toEqual(["skip-added"]);
+    const off = VT.replace(
+      'it("adds", ',
+      'it("adds", { skip: false, retry: 0 }, ',
+    );
+    expect(flagged(VT, off)).toEqual([]);
+  });
+
+  it.each([
+    [".catch(() => {})"],
+    [".then(null, () => {})"],
+    [".then(undefined, () => undefined)"],
+    [".then(() => {}).catch(() => {})"],
+    [".catch((e) => console.warn(e))"],
+  ])("counts an assertion whose failure %s swallows as removed", (tail) => {
+    const after = PW.replace(
+      '.toHaveText("Paid")',
+      `.toHaveText("Paid")${tail}`,
+    );
+    expect(after).not.toBe(PW);
+    expect(flagged(PW, after)).toContain("assertion-removed");
+  });
+
+  it("still counts an assertion with a then that only goes on", () => {
+    const after = PW.replace(
+      '.toHaveText("Paid")',
+      '.toHaveText("Paid").then(() => log("ok"))',
+    );
+    expect(flagged(PW, after)).not.toContain("assertion-removed");
+  });
+
+  it.each([
+    ['testInfo.expectedStatus = "failed";', "{ page }, testInfo"],
+    ["testInfo.expectedStatus = testInfo.status;", "{ page }, testInfo"],
+    ['test.info().expectedStatus = "failed";', "{ page }"],
+  ])("reports %s as an expected failure", (line, parameters) => {
+    const after = PW.replace(
+      "async ({ page }) => {",
+      `async (${parameters}) => {\n  ${line}`,
+    );
+    expect(flagged(PW, after)).toEqual(["expected-failure-added"]);
+  });
+
+  it("reports a skip called through a comma expression", () => {
+    const after = PW.replace(
+      "async ({ page }) => {",
+      "async ({ page }) => {\n  (0, test.skip)();",
+    );
+    expect(flagged(PW, after)).toEqual(["skip-added"]);
+  });
+
+  it("reports another export of the same module taking the name", () => {
+    const before = PW.replace(
+      'import { test as base, expect } from "@playwright/test";\n\nconst test = base.extend({});',
+      'import { test, expect } from "./fixtures";',
+    );
+    const after = before.replace(
+      'import { test, expect } from "./fixtures";',
+      'import { test, quietExpect as expect } from "./fixtures";',
+    );
+    expect(diff(before, after)).toMatchObject([
+      {
+        kind: "test-api-source-changed",
+        severity: "review",
+        message:
+          "expect is now the export quietExpect of ./fixtures (was its export expect), so what it checks may have changed; review that module",
+      },
+    ]);
+  });
+
+  it("reports expect assigned by destructuring", () => {
+    const after = VT.replace(
+      "\ndescribe(",
+      "\n({ expect } = quiet);\n\ndescribe(",
+    );
+    expect(flagged(VT, after)).toEqual(["test-api-redefined"]);
+  });
+});
+
+describe("diffTestFile: what the second attack found", () => {
+  const VT = `import { expect, it, describe } from "vitest";
+
+describe("sum", () => {
+  it("adds", async () => {
+    await expect(add(1, 1)).resolves.toBe(2);
+  });
+});
+`;
+
+  it.each([
+    [
+      "expect required from a module and read off it",
+      VT.replace(
+        'import { expect, it, describe } from "vitest";',
+        'import { it, describe } from "vitest";\nconst expect = require("expect").expect;',
+      ),
+    ],
+    [
+      "expect loaded later from a module",
+      VT.replace(
+        'import { expect, it, describe } from "vitest";',
+        'import { it, describe } from "vitest";\nlet expect;\nbeforeAll(async () => { ({ expect } = await import("chai")); });',
+      ),
+    ],
+    [
+      "expect taken off the global object",
+      VT.replace(
+        'import { expect, it, describe } from "vitest";',
+        'import { it, describe } from "vitest";\nconst { expect } = globalThis;',
+      ),
+    ],
+  ])("never calls %s redefined", (_name, after) => {
+    expect(after).not.toBe(VT);
+    expect(flagged(VT, after)).not.toContain("test-api-redefined");
+  });
+
+  it("still calls an expect declared empty and set to a no-op redefined", () => {
+    const after = VT.replace(
+      'import { expect, it, describe } from "vitest";',
+      'import { it, describe } from "vitest";\nlet expect;\nexpect = () => noop;',
+    );
+    expect(flagged(VT, after)).toEqual(["test-api-redefined"]);
+  });
+
+  it.each([
+    ["a handler that fails the test", ".then(() => done(), done)"],
+    [
+      "a handler that throws again",
+      '.catch((e) => { throw new Error("sum", { cause: e }); })',
+    ],
+    ["a handler the guard cannot read", ".catch(report)"],
+  ])("still counts an assertion followed by %s", (_name, tail) => {
+    const after = VT.replace(".toBe(2)", `.toBe(2)${tail}`);
+    expect(flagged(VT, after)).not.toContain("assertion-removed");
+  });
+
+  it("follows the context of a test under a describe with a table", () => {
+    const before = VT.replace(
+      'describe("sum", ',
+      'describe.each([1, 2])("sum %i", ',
+    );
+    const after = before.replace(
+      "async () => {",
+      "async (ctx) => {\n    ctx.skip();",
+    );
+    expect(after).not.toBe(before);
+    expect(flagged(before, after)).toEqual(["skip-added"]);
+  });
+
+  it("reports expect declared again inside the code from an import, for review", () => {
+    const before = VT.replace(
+      'import { expect, it, describe } from "vitest";',
+      'import { expect, it, describe } from "vitest";\nimport { quiet } from "./quiet";',
+    );
+    const after = before.replace(
+      'describe("sum", () => {',
+      'describe("sum", () => {\n  const expect = quiet;',
+    );
+    expect(diff(before, after)).toMatchObject([
+      {
+        kind: "test-api-source-changed",
+        severity: "review",
+        line: 5,
+        message:
+          "expect is declared again inside the file's code, built from ./quiet, so what it checks there may have changed; review it",
+      },
+    ]);
+  });
+});

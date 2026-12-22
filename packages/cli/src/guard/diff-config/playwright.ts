@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { finding, sortFindings } from "../findings.js";
+import { finding, plural, sortFindings } from "../findings.js";
 import {
   lineOf,
   literalText,
@@ -12,49 +12,41 @@ import {
 import type { Finding } from "../types.js";
 import {
   analysed,
+  collectSettings,
   type ConfigFileChange,
+  configObjects,
+  diffSettings,
+  diffSpreads,
   display,
   sameText,
+  type Setting,
   unreadable,
 } from "./shared.js";
 
 /**
- * Compares two versions of a `playwright.config.*` file: raised retries, and
- * the settings that decide which tests run.
+ * Compares two versions of a `playwright.config.*` file: raised retries,
+ * removed projects, and the settings that decide which tests run and
+ * whether a snapshot comparison can fail.
  */
 
-/** Playwright settings that decide which tests run at all. */
-const SELECTION_KEYS = [
+/**
+ * Playwright settings that decide which tests run at all (the first seven),
+ * and those that decide whether a screenshot or snapshot that differs fails.
+ */
+const REVIEW_KEYS = [
   "testDir",
   "testMatch",
   "testIgnore",
   "grep",
   "grepInvert",
   "forbidOnly",
+  "shard",
+  "ignoreSnapshots",
+  "updateSnapshots",
+  "maxDiffPixels",
+  "maxDiffPixelRatio",
+  "threshold",
 ] as const;
-
-interface Setting {
-  readonly name: string;
-  readonly value: ts.Expression;
-}
-
-function collectSettings(
-  sourceFile: ts.SourceFile,
-  names: ReadonlySet<string>,
-): Setting[] {
-  const out: Setting[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isPropertyAssignment(node)) {
-      const name = propertyName(node.name);
-      if (name !== null && names.has(name)) {
-        out.push({ name, value: node.initializer });
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return out;
-}
 
 /** A retries value: a number, the larger branch of `CI ? 2 : 0`, or null. */
 function retriesValue(expression: ts.Expression): number | null {
@@ -93,21 +85,69 @@ interface Project {
   readonly node: ts.Node;
 }
 
+/** The value of a `projects` property, when it is one name: `projects: browsers`. */
+function projectsName(node: ts.Node): string | null {
+  if (ts.isShorthandPropertyAssignment(node)) {
+    return node.name.text === "projects" ? "projects" : null;
+  }
+  if (
+    !ts.isPropertyAssignment(node) ||
+    propertyName(node.name) !== "projects"
+  ) {
+    return null;
+  }
+  const value = unwrap(node.initializer);
+  return ts.isIdentifier(value) ? value.text : null;
+}
+
+/**
+ * The variables that hold the projects: one named `projects`, and any a
+ * `projects` property is set to by name, when an array literal is what the
+ * file sets it to.
+ */
+function projectVariables(sourceFile: ts.SourceFile): Set<string> {
+  const names = new Set(["projects"]);
+  const visit = (node: ts.Node): void => {
+    const name = projectsName(node);
+    if (name !== null) {
+      names.add(name);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  const arrays = new Set<string>();
+  const find = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      names.has(node.name.text) &&
+      node.initializer !== undefined &&
+      ts.isArrayLiteralExpression(unwrap(node.initializer))
+    ) {
+      arrays.add(node.name.text);
+    }
+    ts.forEachChild(node, find);
+  };
+  find(sourceFile);
+  return arrays;
+}
+
 /**
  * The array literals that hold Playwright projects: the value of a
- * `projects` property, or of a variable named `projects`.
+ * `projects` property, or of a variable that holds them.
  */
 function projectArrays(
   sourceFile: ts.SourceFile,
 ): readonly ts.ArrayLiteralExpression[] {
   const out: ts.ArrayLiteralExpression[] = [];
+  const held = projectVariables(sourceFile);
   const visit = (node: ts.Node): void => {
     const value =
       ts.isPropertyAssignment(node) && propertyName(node.name) === "projects"
         ? node.initializer
         : ts.isVariableDeclaration(node) &&
             ts.isIdentifier(node.name) &&
-            node.name.text === "projects"
+            held.has(node.name.text)
           ? node.initializer
           : undefined;
     const array = value === undefined ? undefined : unwrap(value);
@@ -422,46 +462,169 @@ function diffRetries(
   return [
     ...diffTopRetries(file, was, now),
     ...diffProjectRetries(file, was, now),
+    ...diffProjects(file, was, now),
   ];
 }
 
-function diffSelection(
-  file: string,
-  before: ts.SourceFile,
-  after: ts.SourceFile,
-): Finding[] {
-  const names = new Set<string>(SELECTION_KEYS);
-  const was = collectSettings(before, names);
-  const now = collectSettings(after, names);
-  const out: Finding[] = [];
-  for (const name of SELECTION_KEYS) {
-    const b = was.filter((s) => s.name === name);
-    const a = now.filter((s) => s.name === name);
-    const bCode = b.map((s) => normaliseCode(s.value, before)).join("\n");
-    const aCode = a.map((s) => normaliseCode(s.value, after)).join("\n");
-    if (bCode === aCode) {
-      continue;
+/** What stands where a `projects` list is set, when it is not a list the guard can read. */
+function unreadProjects(source: ts.SourceFile): ts.Node[] {
+  const out: ts.Node[] = [];
+  const held = projectVariables(source);
+  const visit = (node: ts.Node): void => {
+    const value =
+      ts.isPropertyAssignment(node) && propertyName(node.name) === "projects"
+        ? node.initializer
+        : ts.isVariableDeclaration(node) &&
+            ts.isIdentifier(node.name) &&
+            node.name.text === "projects"
+          ? node.initializer
+          : undefined;
+    const inner = value === undefined ? undefined : unwrap(value);
+    if (inner !== undefined && !ts.isArrayLiteralExpression(inner)) {
+      // `projects: browsers` only passes on a variable that is read above.
+      if (!(ts.isIdentifier(inner) && held.has(inner.text))) {
+        out.push(inner);
+      }
     }
-    const first = a[0];
-    const bText = b.map((s) => display(s.value, before)).join("; ");
-    const aText = a.map((s) => display(s.value, after)).join("; ");
-    out.push(
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
+
+function quoted(names: readonly string[]): string {
+  return names.map((name) => `"${name}"`).join(", ");
+}
+
+/**
+ * Removed projects. A project is a whole run of the tests, in one browser
+ * or with one setup, so taking one out is reported like a removed test.
+ * A name that went while another came is a rename as far as the guard can
+ * tell, and is left for review, as is a list it cannot read.
+ */
+function diffProjects(
+  file: string,
+  was: RetriesModel,
+  now: RetriesModel,
+): Finding[] {
+  const code = (model: RetriesModel): string =>
+    [
+      ...model.projects.map((project) => project.node),
+      ...unreadProjects(model.source),
+    ]
+      .map((node) => normaliseCode(node, model.source))
+      .join("\u0000");
+  if (code(was) === code(now)) {
+    return [];
+  }
+  const counts = `${plural(was.projects.length, "project")} -> ${String(now.projects.length)}`;
+  const unread = (model: RetriesModel): boolean =>
+    unreadProjects(model.source).length > 0 ||
+    model.projects.some((project) => !project.readable);
+  if (unread(was) || unread(now)) {
+    const first = unreadProjects(now.source)[0] ?? now.projects[0]?.node;
+    return [
       finding({
         file,
-        line: first === undefined ? undefined : lineOf(first.value, after),
+        line: first === undefined ? undefined : lineOf(first, now.source),
         kind: "config-changed",
-        message: `${name} changed`,
-        before: bText === "" ? undefined : bText,
-        after: aText === "" ? undefined : aText,
+        message:
+          "projects changed and cannot all be read; review which projects still run",
+      }),
+    ];
+  }
+  const [only] = was.projects;
+  if (
+    only !== undefined &&
+    was.projects.length === 1 &&
+    now.projects.length === 0
+  ) {
+    // With no projects Playwright still runs every test, as one project.
+    const name = only.name === null ? "" : `, "${only.name}",`;
+    return [
+      finding({
+        file,
+        kind: "config-changed",
+        message: `the only project${name} is gone; Playwright now runs the tests as one unnamed project, so review that its settings moved`,
+      }),
+    ];
+  }
+  const fewer = was.projects.length - now.projects.length;
+  if (!namedUniquely(was.projects) || !namedUniquely(now.projects)) {
+    const first = now.projects[0];
+    return fewer <= 0
+      ? []
+      : [
+          finding({
+            file,
+            line:
+              first === undefined ? undefined : lineOf(first.node, now.source),
+            kind: "project-removed",
+            message: `${plural(fewer, "project")} removed (${counts}), so ${fewer === 1 ? "its" : "their"} tests no longer run`,
+          }),
+        ];
+  }
+  const gone = was.projects.filter(
+    (project) => !now.projects.some((p) => p.name === project.name),
+  );
+  const fresh = now.projects.filter(
+    (project) => !was.projects.some((p) => p.name === project.name),
+  );
+  if (gone.length === 0) {
+    return [];
+  }
+  if (fresh.length === 0) {
+    return gone.map((project) =>
+      finding({
+        file,
+        line: lineOf(project.node, was.source),
+        kind: "project-removed",
+        message: `project "${project.name ?? ""}" removed (${counts}), so its tests no longer run`,
+        before: display(project.node, was.source),
       }),
     );
   }
-  return out;
+  const names = (projects: readonly Project[]): string =>
+    quoted(projects.map((project) => project.name ?? ""));
+  const line =
+    fresh[0] === undefined ? undefined : lineOf(fresh[0].node, now.source);
+  const swap = `${plural(gone.length, "project").replace(/^\d+ /, "")} ${names(gone)} ${gone.length === 1 ? "is" : "are"} gone and ${names(fresh)} ${fresh.length === 1 ? "is" : "are"} new`;
+  return [
+    fewer > 0
+      ? finding({
+          file,
+          line,
+          kind: "project-removed",
+          message: `${swap} (${counts}), so some tests no longer run`,
+        })
+      : finding({
+          file,
+          line,
+          kind: "config-changed",
+          message: `${swap}; review that the same tests still run`,
+        }),
+  ];
+}
+
+/**
+ * The objects whose properties are Playwright's settings: the config
+ * itself and each project. A `use` block inside them is not one: nearly
+ * every project spreads a device into it.
+ */
+function settingObjects(source: ts.SourceFile): ts.ObjectLiteralExpression[] {
+  const projects = projectArrays(source).flatMap((array) =>
+    array.elements.flatMap((element) => {
+      const node = unwrap(element);
+      return ts.isObjectLiteralExpression(node) ? [node] : [];
+    }),
+  );
+  return [...new Set([...configObjects(source), ...projects])];
 }
 
 /**
  * Findings for one `playwright.config.*` file: raised retries (a flaky
- * test then passes on a later attempt) and changes to which tests run.
+ * test then passes on a later attempt), removed projects, and changes to
+ * which tests run or to whether a snapshot that differs fails.
  * Never throws (see `analysed`).
  */
 export function diffPlaywrightConfig(
@@ -494,6 +657,7 @@ function comparePlaywrightConfig(change: ConfigFileChange): readonly Finding[] {
   }
   return sortFindings([
     ...diffRetries(file, before.sourceFile, after.sourceFile),
-    ...diffSelection(file, before.sourceFile, after.sourceFile),
+    ...diffSettings(file, before.sourceFile, after.sourceFile, REVIEW_KEYS),
+    ...diffSpreads(file, before.sourceFile, after.sourceFile, settingObjects),
   ]);
 }

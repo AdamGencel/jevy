@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { diffJevyConfig, diffPlaywrightConfig } from "./diff-config.js";
+import {
+  diffJevyConfig,
+  diffPlaywrightConfig,
+  diffVitestConfig,
+} from "./diff-config.js";
 import { SEVERITY } from "./findings.js";
 import { buildReport, formatHuman } from "./report.js";
 import type { Finding } from "./types.js";
@@ -625,5 +629,306 @@ export default defineConfig({
         },
       ]);
     }
+  });
+  describe("projects", () => {
+    const THREE = `export default defineConfig({
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    { name: "webkit" },
+  ],
+});`;
+
+    it("reports a removed project as weakening", () => {
+      const after = THREE.replace(
+        '    { name: "firefox", use: { ...devices["Desktop Firefox"] } },\n',
+        "",
+      );
+      expect(pw(THREE, after)).toEqual([
+        {
+          kind: "project-removed",
+          severity: "weakening",
+          file: "playwright.config.ts",
+          // The line in the base version: the project is gone from head.
+          line: 4,
+          message:
+            'project "firefox" removed (3 projects -> 2), so its tests no longer run',
+          before: '{ name: "firefox", use: { ...devices["Desktop Firefox"] } }',
+        },
+      ]);
+    });
+
+    it("reports each removed project, and all of them when projects is gone", () => {
+      const one = THREE.replace(/ {4}\{ name: "(firefox|webkit)".*\n/g, "");
+      expect(kinds(pw(THREE, one))).toEqual([
+        "project-removed",
+        "project-removed",
+      ]);
+      const none = "export default defineConfig({});";
+      expect(pw(THREE, none)).toMatchObject([
+        { kind: "project-removed", message: /^project "chromium" removed/ },
+        { kind: "project-removed", message: /^project "firefox" removed/ },
+        { kind: "project-removed", message: /^project "webkit" removed/ },
+      ]);
+    });
+
+    it("reports a project that changed its name for review, not as removed", () => {
+      const after = THREE.replace('"webkit"', '"safari"');
+      expect(pw(THREE, after)).toEqual([
+        {
+          kind: "config-changed",
+          severity: "review",
+          file: "playwright.config.ts",
+          line: 5,
+          message:
+            'project "webkit" is gone and "safari" is new; review that the same tests still run',
+        },
+      ]);
+    });
+
+    it("reports a removed project counted by position when names are not literals", () => {
+      const before = `export default defineConfig({
+  projects: [{ name: A }, { name: B }],
+});`;
+      const after = `export default defineConfig({
+  projects: [{ name: A }],
+});`;
+      expect(pw(before, after)).toMatchObject([
+        {
+          kind: "project-removed",
+          message:
+            "1 project removed (2 projects -> 1), so its tests no longer run",
+        },
+      ]);
+    });
+
+    it("follows a projects list held in a variable of another name", () => {
+      const before = `const browsers = [{ name: "chromium" }, { name: "firefox" }];
+export default defineConfig({ projects: browsers });`;
+      const after = before.replace(', { name: "firefox" }', "");
+      expect(pw(before, after)).toMatchObject([
+        { kind: "project-removed", message: /^project "firefox" removed/ },
+      ]);
+    });
+
+    it("leaves the only project folded into the top level for review", () => {
+      const before = `export default defineConfig({
+  projects: [{ name: "chromium", use: { baseURL } }],
+});`;
+      const after = "export default defineConfig({ use: { baseURL } });";
+      expect(pw(before, after)).toEqual([
+        {
+          kind: "config-changed",
+          severity: "review",
+          file: "playwright.config.ts",
+          message:
+            'the only project, "chromium", is gone; Playwright now runs the tests as one unnamed project, so review that its settings moved',
+        },
+      ]);
+    });
+
+    it("leaves projects it cannot read for review", () => {
+      const built = "export default defineConfig({ projects: build() });";
+      expect(pw(THREE, built)).toEqual([
+        {
+          kind: "config-changed",
+          severity: "review",
+          file: "playwright.config.ts",
+          line: 1,
+          message:
+            "projects changed and cannot all be read; review which projects still run",
+        },
+      ]);
+      const spread = THREE.replace(
+        '    { name: "webkit" },\n',
+        "    ...more,\n",
+      );
+      expect(kinds(pw(THREE, spread))).toEqual(["config-changed"]);
+      expect(pw(built, built.replace("build()", "build(2)"))).toMatchObject([
+        { kind: "config-changed", message: /^projects changed and cannot/ },
+      ]);
+    });
+
+    it("finds nothing for an added or a reordered project", () => {
+      const added = THREE.replace(
+        '    { name: "webkit" },',
+        '    { name: "webkit" },\n    { name: "mobile" },',
+      );
+      expect(pw(THREE, added)).toEqual([]);
+      const reordered = `export default defineConfig({
+  projects: [
+    { name: "webkit" },
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+  ],
+});`;
+      expect(pw(THREE, reordered)).toEqual([]);
+    });
+  });
+
+  it("reports snapshot settings that stop a comparison from failing, for review", () => {
+    for (const setting of [
+      "ignoreSnapshots: true",
+      'updateSnapshots: "all"',
+      "shard: { current: 1, total: 4 }",
+      "expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.5 } }",
+    ]) {
+      const after = PW.replace("  projects:", `  ${setting},\n  projects:`);
+      expect(pw(PW, after)).toMatchObject([
+        {
+          kind: "config-changed",
+          message: `${setting.split(":")[0] === "expect" ? "maxDiffPixelRatio" : (setting.split(":")[0] ?? "")} changed`,
+        },
+      ]);
+    }
+  });
+
+  it("reports a selection setting written as a shorthand property", () => {
+    const after = PW.replace("  projects:", "  testIgnore,\n  projects:");
+    expect(pw(PW, after)).toMatchObject([
+      { kind: "config-changed", message: "testIgnore changed", line: 4 },
+    ]);
+  });
+
+  it("reports a spread added to the config or to a project, for review", () => {
+    const top = PW.replace("  projects:", "  ...shared,\n  projects:");
+    expect(pw(PW, top)).toEqual([
+      {
+        kind: "config-changed",
+        severity: "review",
+        file: "playwright.config.ts",
+        line: 4,
+        message:
+          "a spread in the config changed; the settings it brings cannot be read, so review them",
+        after: "...shared",
+      },
+    ]);
+    const project = PW.replace(
+      '{ name: "chromium", retries: 0 }',
+      '{ name: "chromium", retries: 0, ...quiet }',
+    );
+    expect(kinds(pw(PW, project))).toEqual(["config-changed"]);
+    const plain = "const config = { retries: 0 };\nexport default config;";
+    expect(
+      kinds(pw(plain, plain.replace("retries: 0", "retries: 0, ...shared"))),
+    ).toEqual(["config-changed"]);
+  });
+
+  it("says nothing of a spread inside use, which every project has", () => {
+    const before = `export default defineConfig({
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+});`;
+    const after = before.replace("Desktop Chrome", "Desktop Edge");
+    expect(pw(before, after)).toEqual([]);
+  });
+});
+
+describe("diffVitestConfig", () => {
+  const VT = `import { defineConfig } from "vitest/config";
+export default defineConfig({
+  test: {
+    include: ["src/**/*.test.ts"],
+    retry: 0,
+  },
+});
+`;
+
+  function vt(before: string | null, after: string | null): Finding[] {
+    return [...diffVitestConfig({ file: "vitest.config.ts", before, after })];
+  }
+
+  it("reports a changed include list for review", () => {
+    expect(vt(VT, VT.replace('["src/**/*.test.ts"]', "[]"))).toEqual([
+      {
+        kind: "config-changed",
+        severity: "review",
+        file: "vitest.config.ts",
+        line: 4,
+        message: "include changed",
+        before: '["src/**/*.test.ts"]',
+        after: "[]",
+      },
+    ]);
+  });
+
+  it.each([
+    ['exclude: ["**/checkout.test.ts"]', "exclude"],
+    ["passWithNoTests: true", "passWithNoTests"],
+    ["allowOnly: true", "allowOnly"],
+    ['testNamePattern: "fast"', "testNamePattern"],
+    ['dir: "src/fast"', "dir"],
+    ["bail: 1", "bail"],
+  ])("reports an added %s for review", (setting, name) => {
+    const after = VT.replace("    retry: 0,", `    retry: 0,\n    ${setting},`);
+    expect(vt(VT, after)).toMatchObject([
+      { kind: "config-changed", message: `${name} changed`, line: 6 },
+    ]);
+  });
+
+  it("reports raised retries", () => {
+    expect(vt(VT, VT.replace("retry: 0", "retry: 3"))).toMatchObject([
+      {
+        kind: "retries-raised",
+        severity: "review",
+        message: "retry raised from 0 to 3",
+      },
+    ]);
+    expect(vt(VT, VT.replace("    retry: 0,\n", ""))).toEqual([]);
+  });
+
+  it("reports a spread, setup files and other settings that pick the tests, for review", () => {
+    expect(
+      vt(VT, VT.replace("    retry: 0,", "    retry: 0,\n    ...shared,")),
+    ).toMatchObject([
+      {
+        kind: "config-changed",
+        message: expect.stringMatching(
+          /^a spread in the config changed/,
+        ) as string,
+      },
+    ]);
+    for (const [setting, name] of [
+      ['setupFiles: ["./quiet.ts"]', "setupFiles"],
+      ['root: "src/fast"', "root"],
+      ['runner: "./runner.ts"', "runner"],
+      ["projects: []", "projects"],
+    ] as const) {
+      const after = VT.replace(
+        "    retry: 0,",
+        `    retry: 0,\n    ${setting},`,
+      );
+      expect(vt(VT, after)).toMatchObject([
+        { kind: "config-changed", message: `${name} changed` },
+      ]);
+    }
+  });
+
+  it("finds nothing for reformatting or an unrelated setting", () => {
+    expect(
+      vt(VT, VT.replace("retry: 0,", "retry: 0,\n    globals: true,")),
+    ).toEqual([]);
+    expect(vt(VT, VT.replace("    retry: 0,", "    retry:   0,"))).toEqual([]);
+  });
+
+  it("reports a removed or an unreadable config for review", () => {
+    expect(vt(VT, null)).toEqual([
+      {
+        kind: "config-changed",
+        severity: "review",
+        file: "vitest.config.ts",
+        message: "vitest config removed",
+      },
+    ]);
+    expect(kinds(vt(VT, "export default {"))).toEqual(["config-changed"]);
+  });
+
+  it("compares a new config with Vitest's defaults", () => {
+    expect(vt(null, VT)).toMatchObject([
+      { kind: "config-changed", message: "include changed" },
+    ]);
+    expect(vt(null, VT.replace("retry: 0", "retry: 2"))).toMatchObject([
+      { kind: "config-changed", message: "include changed" },
+      { kind: "retries-raised", message: "retry raised from 0 to 2" },
+    ]);
   });
 });

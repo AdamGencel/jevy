@@ -12,6 +12,7 @@ import {
   type ParsedTest,
   type ParsedTestFile,
 } from "./parse.js";
+import { NO_API, diffTestApi, newFileApi } from "./test-api.js";
 import type { Finding } from "./types.js";
 import { weakTestFinding, type VerdictOptions } from "./weak-tests.js";
 
@@ -504,6 +505,16 @@ function diffParsed(
   return out;
 }
 
+/** Every matcher the file's assertions call, in tests and outside them. */
+function matchersUsed(file: ParsedTestFile): Set<string> {
+  return new Set(
+    [
+      ...file.tests.flatMap((test) => test.assertions),
+      ...file.looseAssertions,
+    ].map((assertion) => assertion.matcher),
+  );
+}
+
 /** Findings for one test file, sorted. */
 export function diffTestFile(change: TestFileChange): readonly Finding[] {
   const { file } = change;
@@ -543,11 +554,25 @@ export function diffTestFile(change: TestFileChange): readonly Finding[] {
   if (!after.ok) {
     return [];
   }
-  const empty: ParsedTestFile = { tests: [], looseAssertions: [] };
-  const base = before?.ok === true ? before.value : empty;
   const options =
     change.toSatisfyBlocking === undefined
       ? {}
       : { toSatisfyBlocking: change.toSatisfyBlocking };
-  return sortFindings(diffParsed(file, base, after.value, options));
+  if (before?.ok !== true) {
+    // A new file has no earlier source of `test` and `expect` to compare.
+    const empty: ParsedTestFile = {
+      tests: [],
+      looseAssertions: [],
+      api: NO_API,
+    };
+    return sortFindings([
+      ...diffParsed(file, empty, after.value, options),
+      ...(before === null ? newFileApi(file, after.value.api) : []),
+    ]);
+  }
+  const base = before.value;
+  return sortFindings([
+    ...diffParsed(file, base, after.value, options),
+    ...diffTestApi(file, base.api, after.value.api, matchersUsed(base)),
+  ]);
 }

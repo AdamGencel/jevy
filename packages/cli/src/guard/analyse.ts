@@ -3,9 +3,11 @@ import {
   diffJevyConfig,
   diffLoadedBlocking,
   diffPlaywrightConfig,
+  diffVitestConfig,
   type LoadedConfigFile,
 } from "./diff-config.js";
 import { diffDecisionFile } from "./diff-decisions.js";
+import { diffPackageJson } from "./diff-package.js";
 import { diffTestFile } from "./diff-tests.js";
 import { compareFindings, finding, sortFindings } from "./findings.js";
 import type { FileChange, RepoReader, Watched } from "./git.js";
@@ -23,7 +25,13 @@ import type { Finding } from "./types.js";
  */
 
 export type FileCategory =
-  "test" | "jevy-config" | "playwright-config" | "decisions";
+  | "test"
+  | "jevy-config"
+  | "playwright-config"
+  | "vitest-config"
+  | "package-json"
+  | "snapshot"
+  | "decisions";
 
 export interface AnalyseOptions {
   /** Decision cache directory, repository-relative with forward slashes. */
@@ -66,7 +74,15 @@ const TEST_FILE = /\.(spec|test)\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 // In any case: a disk that ignores case loads `Jevy.Config.ts` as the
 // config, and `protect.ts` protects it under that name too.
 const JEVY_CONFIG = /^jevy\.config\.(ts|mts|js|mjs)$/i;
-const PLAYWRIGHT_CONFIG = /^playwright\.config\.(ts|mts|cts|js|mjs|cjs)$/i;
+// `playwright.ci.config.ts` too: `--config` picks any of them.
+const PLAYWRIGHT_CONFIG =
+  /^playwright\.([\w-]+\.)?config\.(ts|mts|cts|js|mjs|cjs)$/i;
+const VITEST_CONFIG =
+  /^vitest\.(([\w-]+\.)?config|workspace)\.(ts|mts|cts|js|mjs|cjs)$/i;
+/** Vitest's and Jest's `__snapshots__`, and Playwright's `a.spec.ts-snapshots`. */
+const SNAPSHOT_DIR = /^__snapshots__$|-snapshots$/;
+// npm reads `Package.json` on a disk that ignores case.
+const PACKAGE_JSON = /^package\.json$/i;
 const IGNORED_DIRS = new Set(["node_modules", "dist"]);
 
 function trimSlashes(path: string): string {
@@ -106,8 +122,9 @@ function isTest(path: string, name: string, rules: TestRules): boolean {
  *
  * `tests` replaces the built-in test pattern and `alsoTests` adds to either,
  * both relative to `testsDir`, and neither changes anything else: a decision
- * file, a file under `node_modules` or `dist`, and a Jevy or Playwright
- * config are what they are even when a test glob matches them.
+ * file, a file under `node_modules` or `dist`, a Jevy, Playwright or Vitest
+ * config and a `package.json` are what they are even when a test glob
+ * matches them.
  */
 export function classifyPath(
   path: string,
@@ -125,11 +142,23 @@ export function classifyPath(
     return null;
   }
   const name = segments[segments.length - 1] ?? "";
+  if (
+    name.endsWith(".snap") ||
+    segments.slice(0, -1).some((segment) => SNAPSHOT_DIR.test(segment))
+  ) {
+    return "snapshot";
+  }
   if (JEVY_CONFIG.test(name)) {
     return "jevy-config";
   }
   if (PLAYWRIGHT_CONFIG.test(name)) {
     return "playwright-config";
+  }
+  if (VITEST_CONFIG.test(name)) {
+    return "vitest-config";
+  }
+  if (PACKAGE_JSON.test(name)) {
+    return "package-json";
   }
   const rules = { tests, alsoTests, testsDir: trimSlashes(testsDir) };
   return isTest(path, name, rules) ? "test" : null;
@@ -251,6 +280,31 @@ interface Side {
   readonly category: FileCategory | null;
 }
 
+/**
+ * The finding for a stored snapshot that changed or went. The file is not
+ * read: it may be an image, and what matters is that the value a test
+ * compares against is no longer the one a person accepted. A new snapshot
+ * comes with a new assertion and is not reported.
+ */
+function snapshotFinding(
+  old: Side | null,
+  now: Side | null,
+): readonly Finding[] {
+  if (old?.category !== "snapshot") {
+    return [];
+  }
+  return [
+    finding({
+      kind: "snapshot-changed",
+      file: now?.category === "snapshot" ? now.path : old.path,
+      message:
+        now?.category === "snapshot"
+          ? "a stored snapshot changed; the tests that compare against it now accept the new value"
+          : "a stored snapshot was removed; a test that compares against it may write a new one and pass",
+    }),
+  ];
+}
+
 function compare(
   category: FileCategory,
   file: string,
@@ -271,6 +325,13 @@ function compare(
       return diffJevyConfig({ ...change, loaded });
     case "playwright-config":
       return diffPlaywrightConfig(change);
+    case "vitest-config":
+      return diffVitestConfig(change);
+    case "package-json":
+      return diffPackageJson(change);
+    case "snapshot":
+      // Never read: see `snapshotFinding`.
+      return [];
     case "decisions":
       return diffDecisionFile(change);
   }
@@ -304,6 +365,9 @@ async function analyseChange(
       ? null
       : side(change.path);
   const submodule = submoduleFinding(change, options);
+  if (old?.category === "snapshot" || now?.category === "snapshot") {
+    return [...submodule, ...snapshotFinding(old, now)];
+  }
 
   // Same kind on both sides (the usual case, renames included): compare the
   // old path's base text with the new path's head text.

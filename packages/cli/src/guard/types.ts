@@ -22,6 +22,9 @@ export type FindingKind =
   | "dynamic-title"
   | "cases-changed"
   | "unparseable"
+  // `test`, `it`, `describe` or `expect` no longer the ones the file used.
+  | "test-api-source-changed"
+  | "test-api-redefined"
   // New or changed tests that check nothing.
   | "test-without-assertion"
   | "assertion-not-visible"
@@ -42,6 +45,12 @@ export type FindingKind =
   | "decider-changed"
   | "config-changed"
   | "retries-raised"
+  | "project-removed"
+  // The scripts in package.json that run the checks.
+  | "check-script-changed"
+  | "check-script-disabled"
+  // A stored snapshot a test compares against.
+  | "snapshot-changed"
   // The decision cache.
   | "approval-added"
   | "decision-added"
